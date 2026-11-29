@@ -22,6 +22,9 @@ internal sealed class ScannerOptions
     public bool GapsAgain { get; set; }
     public bool PlatesAgain { get; set; }
 
+    /// <summary>Find gaps with the graphics card decoding (checked against software, so the gaps are the same, only faster).</summary>
+    public bool GraphicsCard { get; set; } = true;
+
     public MotionSettings GapDefaults => new(GapThresholdPercent, MinGapSeconds, KeepAroundSeconds);
 
     private static readonly JsonSerializerOptions JsonSettings = new() { WriteIndented = true };

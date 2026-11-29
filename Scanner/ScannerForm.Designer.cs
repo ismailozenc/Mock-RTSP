@@ -35,6 +35,7 @@ public sealed partial class ScannerForm
     private FlowLayoutPanel _againRow = null!;
     private CheckBox _gapsAgain = null!;
     private CheckBox _platesAgain = null!;
+    private CheckBox _graphicsCard = null!;
     private FlowLayoutPanel _defaultsRow = null!;
     private Label _lblDefaults = null!;
     private NumericUpDown _defThreshold = null!;
@@ -84,6 +85,7 @@ public sealed partial class ScannerForm
         _againRow = new FlowLayoutPanel();
         _gapsAgain = new CheckBox();
         _platesAgain = new CheckBox();
+        _graphicsCard = new CheckBox();
         _defaultsRow = new FlowLayoutPanel();
         _lblDefaults = new Label();
         _defThreshold = new NumericUpDown();
@@ -184,6 +186,9 @@ public sealed partial class ScannerForm
         _platesAgain.AutoSize = true;
         _platesAgain.Margin = new Padding(12, 3, 3, 3);
         _platesAgain.Text = "Read plates again";
+        _graphicsCard.AutoSize = true;
+        _graphicsCard.Margin = new Padding(12, 3, 3, 3);
+        _graphicsCard.Text = "Find gaps on the graphics card";
 
         _againRow.AutoSize = true;
         _againRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -191,6 +196,7 @@ public sealed partial class ScannerForm
         _againRow.Margin = new Padding(0, 2, 0, 0);
         _againRow.Controls.Add(_gapsAgain);
         _againRow.Controls.Add(_platesAgain);
+        _againRow.Controls.Add(_graphicsCard);
 
         _lblDefaults.AutoSize = true;
         _lblDefaults.Margin = new Padding(0, 7, 3, 3);
@@ -286,6 +292,7 @@ public sealed partial class ScannerForm
         _unqueue.Click += new EventHandler(OnUnqueueClick);
         _gapsAgain.CheckedChanged += new EventHandler(OnOptionChanged);
         _platesAgain.CheckedChanged += new EventHandler(OnOptionChanged);
+        _graphicsCard.CheckedChanged += new EventHandler(OnOptionChanged);
         _defThreshold.ValueChanged += new EventHandler(OnOptionChanged);
         _defMinGap.ValueChanged += new EventHandler(OnOptionChanged);
         _defKeep.ValueChanged += new EventHandler(OnOptionChanged);

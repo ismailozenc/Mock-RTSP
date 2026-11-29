@@ -228,6 +228,7 @@ public static class Loc
         ["Take out of the queue"] = "Kuyruktan çıkar",
         ["Find gaps again"] = "Boşlukları yeniden bul",
         ["Read plates again"] = "Plakaları yeniden oku",
+        ["Find gaps on the graphics card"] = "Boşlukları ekran kartıyla bul",
         ["New videos: movement (%)"] = "Yeni videolar: hareket (%)",
         ["at least (s)"] = "en az (sn)",
         ["keep (s)"] = "koru (sn)",

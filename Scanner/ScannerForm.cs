@@ -40,6 +40,7 @@ public sealed partial class ScannerForm : Form
         _language.SelectedIndex = (int)Loc.Current;
         _gapsAgain.Checked = _options.GapsAgain;
         _platesAgain.Checked = _options.PlatesAgain;
+        _graphicsCard.Checked = _options.GraphicsCard;
         _defThreshold.Value = (decimal)_options.GapThresholdPercent;
         _defMinGap.Value = (decimal)_options.MinGapSeconds;
         _defKeep.Value = (decimal)_options.KeepAroundSeconds;
@@ -50,7 +51,7 @@ public sealed partial class ScannerForm : Form
         else
         {
             Log($"FFmpeg: {_ffmpeg}");
-            _queue = new ScanQueue(this, _ffmpeg, _models, () => _options.GapDefaults);
+            _queue = new ScanQueue(this, _ffmpeg, _models, () => _options.GapDefaults, () => _options.GraphicsCard);
             _queue.StateChanged += OnQueueChanged;
             _queue.Message += (_, message) => Log(message);
         }
@@ -379,6 +380,7 @@ public sealed partial class ScannerForm : Form
         _options.KeepAroundSeconds = gaps.PaddingSeconds;
         _options.GapsAgain = _gapsAgain.Checked;
         _options.PlatesAgain = _platesAgain.Checked;
+        _options.GraphicsCard = _graphicsCard.Checked;
         _options.Save();
     }
 

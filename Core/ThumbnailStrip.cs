@@ -141,6 +141,17 @@ public sealed class ThumbnailStrip : IDisposable
                 _process = Process.Start(psi) ?? throw new InvalidOperationException("FFmpeg did not start.");
             }
 
+            // Previews are only for the hover picture: let the gap scan and the cameras have the
+            // CPU first (opening a folder starts one of these per video).
+            try
+            {
+                _process.PriorityClass = ProcessPriorityClass.BelowNormal;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or PlatformNotSupportedException)
+            {
+                // Exited already, or not allowed: it just runs at normal priority.
+            }
+
             _process.ErrorDataReceived += (_, e) =>
             {
                 if (!string.IsNullOrWhiteSpace(e.Data))

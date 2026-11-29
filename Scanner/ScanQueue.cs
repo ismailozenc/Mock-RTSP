@@ -44,6 +44,7 @@ internal sealed class ScanQueue : IDisposable
     private readonly string _ffmpeg;
     private readonly string _modelsFolder;
     private readonly Func<MotionSettings> _gapDefaults;
+    private readonly Func<bool> _graphicsCard;
     private readonly List<ScanJob> _waiting = new();
     private readonly List<ScanJob> _finished = new();
     private CancellationTokenSource? _cancel;
@@ -51,12 +52,14 @@ internal sealed class ScanQueue : IDisposable
     private bool _running;
 
     /// <param name="gapDefaults">The gap settings for a video scanned for the first time.</param>
-    public ScanQueue(Control ui, string ffmpegPath, string modelsFolder, Func<MotionSettings> gapDefaults)
+    /// <param name="graphicsCard">Whether to decode on the graphics card when finding gaps (checked against software).</param>
+    public ScanQueue(Control ui, string ffmpegPath, string modelsFolder, Func<MotionSettings> gapDefaults, Func<bool> graphicsCard)
     {
         _ui = ui;
         _ffmpeg = ffmpegPath;
         _modelsFolder = modelsFolder;
         _gapDefaults = gapDefaults;
+        _graphicsCard = graphicsCard;
     }
 
     public ScanJob? Current { get; private set; }
@@ -173,7 +176,8 @@ internal sealed class ScanQueue : IDisposable
             StateChanged?.Invoke(this, EventArgs.Empty);
             Say($"{video.Name}: finding the gaps (measuring motion)...");
 
-            using (var scan = MotionScan.Start(_ffmpeg, video.Path, video.Info))
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            using (var scan = MotionScan.Start(_ffmpeg, video.Path, video.Info, _graphicsCard()))
             {
                 while (!scan.IsComplete)
                 {
@@ -186,6 +190,7 @@ internal sealed class ScanQueue : IDisposable
 
                 if (scan.Result is not { } motion)
                     throw new InvalidOperationException(Loc.T("the motion scan failed: {0}", scan.Error));
+                Say($"{video.Name}: motion measured in {watch.Elapsed.TotalSeconds:0} s, decoded: {scan.Decoding}.");
                 video.SetMotion(motion, video.MotionSettings ?? _gapDefaults());
             }
         }
