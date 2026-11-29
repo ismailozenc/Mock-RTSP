@@ -104,6 +104,37 @@ public static class VehicleLabels
                 emptyParts.Any(t => part.Contains(t, durationSeconds))))
             .ToList();
 
+    /// <summary>
+    /// The playing parts checked as having no vehicles (and still having none). The RTSP app skips
+    /// them when streaming (Settings: Skip parts with no vehicles); the marks stay, so unticking
+    /// "No vehicles in this part" in the scanner brings a part back.
+    /// </summary>
+    public static List<SkipRange> EmptyPartRanges(IReadOnlyList<SkipRange> skips, IReadOnlyList<VehicleMark> vehicles,
+        IReadOnlyList<double> emptyParts, double durationSeconds) =>
+        Group(PlayingParts(skips, durationSeconds), vehicles, emptyParts, durationSeconds)
+            .Where(g => g.MarkedEmpty && g.Vehicles.Count == 0)
+            .Select(g => new SkipRange(g.Part.Start, g.Part.End))
+            .ToList();
+
+    /// <summary>
+    /// What a camera jumps over: the gaps and, with <paramref name="skipEmptyParts"/>, the parts with
+    /// no vehicles. When that would leave nothing to play (every part has none), only the gaps.
+    /// </summary>
+    public static List<SkipRange> StreamedSkips(IReadOnlyList<SkipRange> skips, IReadOnlyList<VehicleMark> vehicles,
+        IReadOnlyList<double> emptyParts, double durationSeconds, bool skipEmptyParts)
+    {
+        var gaps = SkipRanges.Normalize(skips, durationSeconds);
+        if (!skipEmptyParts || emptyParts.Count == 0)
+            return gaps;
+
+        var empty = EmptyPartRanges(gaps, vehicles, emptyParts, durationSeconds);
+        if (empty.Count == 0)
+            return gaps;
+
+        var all = SkipRanges.Normalize(gaps.Concat(empty), durationSeconds);
+        return SkipRanges.LeavesSomethingToPlay(all, durationSeconds) ? all : gaps;
+    }
+
     /// <summary>Labels that are in no playing part any more (the skips changed after labelling).</summary>
     public static int CountOutside(IReadOnlyList<PlayingPart> parts, IReadOnlyList<VehicleMark> vehicles,
         IReadOnlyList<double> emptyParts, double durationSeconds) =>

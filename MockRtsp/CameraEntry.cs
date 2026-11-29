@@ -32,8 +32,16 @@ public sealed class CameraEntry
 
     public bool Plays(VideoFile video) => _playlist.Contains(video);
 
+    /// <summary>Gives the camera what the scanner saved for a video: gaps (and parts with no vehicles to skip), plates, labels.</summary>
+    public void Apply(VideoFile video, bool skipEmptyParts)
+    {
+        Camera.SetSkipRanges(video.Path, video.Skips, video.StreamedSkips(skipEmptyParts));
+        Camera.SetPlates(video.Path, video.Plates);
+        Camera.SetVehicles(video.Path, video.Vehicles, video.EmptyParts);
+    }
+
     /// <summary>Replaces the playlist, and the camera's with it, keeping each video's skips.</summary>
-    public void SetPlaylist(IReadOnlyList<VideoFile> playlist)
+    public void SetPlaylist(IReadOnlyList<VideoFile> playlist, bool skipEmptyParts)
     {
         if (playlist.Count == 0)
             throw new ArgumentException("A camera needs at least one video.", nameof(playlist));
@@ -42,10 +50,6 @@ public sealed class CameraEntry
         _playlist = playlist.ToList();
 
         foreach (var video in _playlist)
-        {
-            Camera.SetSkipRanges(video.Path, video.Skips);
-            Camera.SetPlates(video.Path, video.Plates);
-            Camera.SetVehicles(video.Path, video.Vehicles, video.EmptyParts);
-        }
+            Apply(video, skipEmptyParts);
     }
 }

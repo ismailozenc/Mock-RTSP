@@ -82,13 +82,19 @@ public sealed class MockCamera : IDisposable
     /// <summary>A playlist item with its skip ranges.</summary>
     private sealed class Entry
     {
-        public Entry(PlaylistItem item, IReadOnlyList<SkipRange> skips)
+        public Entry(PlaylistItem item, IReadOnlyList<SkipRange> gaps, IReadOnlyList<SkipRange> skips)
         {
             Item = item;
+            Gaps = gaps;
             Skips = skips;
         }
 
         public PlaylistItem Item { get; }
+
+        /// <summary>The gaps: they make the playing parts (numbered as in the scanner).</summary>
+        public IReadOnlyList<SkipRange> Gaps { get; set; }
+
+        /// <summary>What is jumped over: the gaps, and the parts with no vehicles when those are skipped.</summary>
         public IReadOnlyList<SkipRange> Skips { get; set; }
         public IReadOnlyList<PlateMark> Plates { get; set; } = Array.Empty<PlateMark>();
         public IReadOnlyList<VehicleMark> Vehicles { get; set; } = Array.Empty<VehicleMark>();
@@ -147,7 +153,7 @@ public sealed class MockCamera : IDisposable
         _path = path.Trim().TrimStart('/');
         _ffmpegPath = ffmpegPath;
         _loop = _options.Loop;
-        _playlist = CheckPlaylist(playlist).Select(i => new Entry(i, Array.Empty<SkipRange>())).ToList();
+        _playlist = CheckPlaylist(playlist).Select(i => new Entry(i, Array.Empty<SkipRange>(), Array.Empty<SkipRange>())).ToList();
     }
 
     /// <summary>Plays a single file. Reads its details with FFmpeg; an unplayable file fails here.</summary>
@@ -336,15 +342,20 @@ public sealed class MockCamera : IDisposable
 
     /// <summary>
     /// Sets the parts of a video to jump over while streaming, for every place it has in the
-    /// playlist. Takes effect straight away; a range covering the current position makes the
-    /// camera jump past it.
+    /// playlist: <paramref name="gaps"/> (which make the playing parts) and
+    /// <paramref name="skipped"/>, everything jumped over (the gaps, and parts with no vehicles when
+    /// those are skipped; null: just the gaps). Takes effect straight away; a range covering the
+    /// current position makes the camera jump past it.
     /// </summary>
-    public void SetSkipRanges(string file, IReadOnlyList<SkipRange> ranges)
+    public void SetSkipRanges(string file, IReadOnlyList<SkipRange> gaps, IReadOnlyList<SkipRange>? skipped = null)
     {
         lock (_control)
         {
             foreach (var entry in _playlist.Where(e => SameFile(e.Item.File, file)))
-                entry.Skips = MockRtsp.SkipRanges.Normalize(ranges ?? Array.Empty<SkipRange>(), entry.Duration);
+            {
+                entry.Gaps = MockRtsp.SkipRanges.Normalize(gaps ?? Array.Empty<SkipRange>(), entry.Duration);
+                entry.Skips = skipped is null ? entry.Gaps : MockRtsp.SkipRanges.Normalize(skipped, entry.Duration);
+            }
 
             // Sitting still in a range that was just added: move past it now.
             if (_seekTo is null && SameFile(_playlist[_item].Item.File, file) && Resolve(new Target(_item, _positionSeconds)) is { } next)
@@ -402,7 +413,7 @@ public sealed class MockCamera : IDisposable
                 .Select(i =>
                 {
                     var before = old.FirstOrDefault(e => SameFile(e.Item.File, i.File));
-                    return new Entry(i, before?.Skips ?? Array.Empty<SkipRange>())
+                    return new Entry(i, before?.Gaps ?? Array.Empty<SkipRange>(), before?.Skips ?? Array.Empty<SkipRange>())
                     {
                         Plates = before?.Plates ?? Array.Empty<PlateMark>(),
                         Vehicles = before?.Vehicles ?? Array.Empty<VehicleMark>(),
@@ -497,6 +508,7 @@ public sealed class MockCamera : IDisposable
         lock (_control)
         {
             SeekLocked(new Target(_item, position.TotalSeconds));
+            PastSkipLocked();
         }
     }
 
@@ -506,7 +518,19 @@ public sealed class MockCamera : IDisposable
         lock (_control)
         {
             SeekLocked(new Target(_item, _positionSeconds + offset.TotalSeconds));
+            PastSkipLocked();
         }
+    }
+
+    /// <summary>
+    /// A seek that landed in a skipped part goes on to where it plays now, so Position (and the
+    /// timeline's playhead) shows the right place at once instead of jumping a moment later.
+    /// Caller holds _control.
+    /// </summary>
+    private void PastSkipLocked()
+    {
+        if (Resolve(new Target(_item, _positionSeconds)) is { Item: >= 0 } next)
+            SeekLocked(next);
     }
 
     /// <summary>Starts a video of the playlist from its beginning.</summary>
@@ -1061,7 +1085,7 @@ public sealed class MockCamera : IDisposable
                 _plateHits.Add((entry.Item, plate));
         }
 
-        var parts = VehicleLabels.PlayingParts(entry.Skips, entry.Duration);
+        var parts = VehicleLabels.PlayingParts(entry.Gaps, entry.Duration);
         var part = parts.FirstOrDefault(p => p.Contains(at.Seconds, entry.Duration));
         if (part is null)
             return;

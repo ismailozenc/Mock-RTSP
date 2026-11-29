@@ -96,6 +96,9 @@ public sealed partial class CameraPanel : UserControl
 
             var format = camera.Format;
             string skips = video.Motion is null ? "not scanned" : video.Skips.Count == 0 ? "no gaps" : $"{video.Skips.Count} gap(s)";
+            int empty = video.EmptyPartCount;
+            if (empty > 0)
+                skips += _host.Defaults.SkipEmptyParts ? $", {empty} part(s) with no vehicles skipped" : $", {empty} part(s) with no vehicles played";
             string plates = video.Plates.Count == 0 ? string.Empty : $"   {video.Plates.Count} plate(s)";
             var labels = video.LabelSummary;
             plates += $"   {labels.Labelled}/{labels.Parts} part(s) labelled";
@@ -155,6 +158,7 @@ public sealed partial class CameraPanel : UserControl
             _timeline.SetMotion(video.Motion, (video.MotionSettings ?? MotionSettings.Legacy).ThresholdPercent);
             _timeline.SetPlates(video.Plates);
             _timeline.SetLabels(video.Vehicles, video.EmptyParts);
+            _timeline.EmptyPartsSkipped = _host.Defaults.SkipEmptyParts;
             _timeline.Position = camera.Position.TotalSeconds;
             _timeline.Invalidate();                 // new preview frames may have arrived
         }
@@ -245,6 +249,7 @@ public sealed partial class CameraPanel : UserControl
     private void OnTimelineSeek(object? sender, double seconds) => Do(entry =>
     {
         entry.Camera.SeekTo(TimeSpan.FromSeconds(seconds));
+        _timeline.Position = entry.Camera.Position.TotalSeconds;   // where it really went (past a skipped part)
         Say($"jumped to {FormatTime(entry.Camera.Position)}.");
     }, "Seek");
 

@@ -63,6 +63,9 @@ public sealed partial class MainForm : Form, ICameraHost
             return;
 
         _options = OptionsStore.Load();
+        _loadingOptions = true;
+        _skipEmpty.Checked = _options.SkipEmptyParts;
+        _loadingOptions = false;
         _groundTruth = new GroundTruthLog(GroundTruthLog.FolderFor(_options));
 
         // Auto setup: look for the bundled tools once, at startup.
@@ -722,14 +725,10 @@ public sealed partial class MainForm : Form, ICameraHost
                 + (output.Length > 0 ? Environment.NewLine + output : string.Empty));
         };
 
-        foreach (var video in playlist)
-        {
-            camera.SetSkipRanges(video.Path, video.Skips);
-            camera.SetPlates(video.Path, video.Plates);
-            camera.SetVehicles(video.Path, video.Vehicles, video.EmptyParts);
-        }
-
         var entry = new CameraEntry(path, playlist, camera);
+        foreach (var video in playlist)
+            entry.Apply(video, _options.SkipEmptyParts);
+
         camera.PlateStreamed += (_, e) => OnPlateStreamed(entry, e);
         camera.PartStreamed += (_, e) => _feed?.Part(entry.StreamPath, e);
         camera.VehicleStreamed += (_, e) => _feed?.Vehicle(entry.StreamPath, e);
@@ -740,7 +739,7 @@ public sealed partial class MainForm : Form, ICameraHost
         _panels[entry] = panel;
         _cameras.Controls.Add(panel);
         LayoutPanels();
-        _cameras.ScrollControlIntoView(panel);
+        _cameras.ShowControl(panel);
 
         Log(playlist.Count == 1
             ? $"Added camera {camera.Url} playing {playlist[0].Name}."
@@ -969,7 +968,7 @@ public sealed partial class MainForm : Form, ICameraHost
             foreach (var file in files)
                 playlist.Add(OpenVideo(file));
 
-            entry.SetPlaylist(playlist);
+            entry.SetPlaylist(playlist, _options.SkipEmptyParts);
         }
         catch
         {
@@ -1019,13 +1018,36 @@ public sealed partial class MainForm : Form, ICameraHost
             return;
 
         foreach (var entry in CamerasOf(video))
-        {
-            entry.Camera.SetSkipRanges(video.Path, video.Skips);
-            entry.Camera.SetPlates(video.Path, video.Plates);
-            entry.Camera.SetVehicles(video.Path, video.Vehicles, video.EmptyParts);
-        }
+            entry.Apply(video, _options.SkipEmptyParts);
 
         UpdateFileItem(video.Path);
+    }
+
+    /// <summary>
+    /// "Skip parts with no vehicles": every camera follows at once. The scanner's marks are not
+    /// changed, so turning it off plays those parts again.
+    /// </summary>
+    private void OnSkipEmptyChanged(object? sender, EventArgs e)
+    {
+        if (_loadingOptions || _options.SkipEmptyParts == _skipEmpty.Checked)
+            return;
+
+        _options.SkipEmptyParts = _skipEmpty.Checked;
+        if (!OptionsStore.Save(_options))
+            Log("WARNING: the settings could not be saved to disk, so they will be lost when the app closes.");
+
+        foreach (var entry in _entries)
+        {
+            foreach (var video in _videos.Values.Where(entry.Plays))
+                entry.Apply(video, _options.SkipEmptyParts);
+        }
+
+        int parts = _videos.Values.Sum(v => v.EmptyPartCount);
+        Log(_options.SkipEmptyParts
+            ? $"Parts marked as having no vehicles are skipped ({parts} in the videos in use); unticking plays them again."
+            : $"Parts marked as having no vehicles are played again ({parts} in the videos in use); the marks are kept.");
+        foreach (var panel in _panels.Values)
+            panel.UpdateView();
     }
 
     /// <summary>The cameras with this video anywhere in their playlist.</summary>

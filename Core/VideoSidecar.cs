@@ -16,13 +16,14 @@ public sealed record SavedVideo(
     List<PlateMark> Plates,
     List<VehicleMark> Vehicles,
     List<double> EmptyParts,
-    ReadArea ReadArea)
+    ReadArea ReadArea,
+    List<PartJoin> Joins)
 {
     /// <summary>True once the video has been scanned for motion.</summary>
     public bool Scanned => Motion is not null;
 
     public static SavedVideo None => new(new List<SkipRange>(), null, null, null, false, false, new List<PlateMark>(),
-        new List<VehicleMark>(), new List<double>(), ReadArea.WholePicture);
+        new List<VehicleMark>(), new List<double>(), ReadArea.WholePicture, new List<PartJoin>());
 }
 
 /// <summary>What the scanner keeps about a video (everything in the file except the stream settings).</summary>
@@ -33,7 +34,21 @@ public sealed record ScanData(
     IReadOnlyList<PlateMark> Plates,
     IReadOnlyList<VehicleMark> Vehicles,
     IReadOnlyList<double> EmptyParts,
-    ReadArea ReadArea);
+    ReadArea ReadArea,
+    IReadOnlyList<PartJoin> Joins);
+
+/// <summary>
+/// Playing parts joined into one in the scanner: the gaps between them that were removed, and the
+/// "no vehicles" marks taken away (the joined part is labelled only if all its parts were), with
+/// the mark put on the joined part when every part had none. Kept so the join can be split again,
+/// even much later: splitting puts the gaps and marks back.
+/// </summary>
+public sealed record PartJoin(IReadOnlyList<SkipRange> Gaps, IReadOnlyList<double> RemovedEmpty, double? AddedEmpty)
+{
+    public double Start => Gaps.Min(g => g.Start);
+
+    public double End => Gaps.Max(g => g.End);
+}
 
 /// <summary>
 /// Everything Mock RTSP keeps about one video, in a file next to it:
@@ -45,6 +60,7 @@ public sealed record ScanData(
 ///   plates          ground truth: the licence plates visible, and when      (scanner)
 ///   vehicles        ground truth: the vehicles in the playing parts         (scanner)
 ///   emptyParts      moments in playing parts checked as having no vehicles  (scanner)
+///   joins           parts joined into one, to split again (PartJoin)       (scanner)
 ///   detectionArea, roadPerspective  where plates are read (ReadArea)        (scanner)
 /// Both apps may run at once, so each writes only its own keys: it reads the file, replaces its
 /// keys and writes it back, all under a lock shared by the two processes (<see cref="Update"/>).
@@ -120,6 +136,12 @@ public static class VideoSidecar
                 Plate = v.Plate.Length == 0 ? null : v.Plate
             }).ToList();
             file.EmptyParts = data.EmptyParts.Count == 0 ? null : data.EmptyParts.Select(t => Math.Round(t, 3)).ToList();
+            file.Joins = data.Joins.Count == 0 ? null : data.Joins.Select(j => new JoinEntry
+            {
+                Gaps = j.Gaps.Select(r => new Entry { Start = Math.Round(r.Start, 3), End = Math.Round(r.End, 3) }).ToList(),
+                RemovedEmpty = j.RemovedEmpty.Count == 0 ? null : j.RemovedEmpty.Select(t => Math.Round(t, 3)).ToList(),
+                AddedEmpty = j.AddedEmpty is double a ? Math.Round(a, 3) : null
+            }).ToList();
             file.DetectionArea = data.ReadArea.DetectionText;
             file.RoadPerspective = data.ReadArea.PerspectiveText;
         });
@@ -244,7 +266,14 @@ public static class VideoSidecar
             PlateMarks.Normalize(plates, durationSeconds),
             VehicleLabels.Normalize(vehicles, durationSeconds),
             VehicleLabels.NormalizeEmpty(file.EmptyParts ?? new List<double>(), durationSeconds),
-            ReadArea.Parse(file.DetectionArea, file.RoadPerspective));
+            ReadArea.Parse(file.DetectionArea, file.RoadPerspective),
+            (file.Joins ?? new List<JoinEntry>())
+                .Where(j => j.Gaps is { Count: > 0 })
+                .Select(j => new PartJoin(
+                    j.Gaps!.Select(e => new SkipRange(e.Start, e.End)).ToList(),
+                    j.RemovedEmpty ?? new List<double>(),
+                    j.AddedEmpty))
+                .ToList());
     }
 
     private sealed class FileContent
@@ -257,13 +286,14 @@ public static class VideoSidecar
         public List<PlateEntry>? Plates { get; set; }
         public List<VehicleEntry>? Vehicles { get; set; }
         public List<double>? EmptyParts { get; set; }
+        public List<JoinEntry>? Joins { get; set; }
         public string? DetectionArea { get; set; }
         public string? RoadPerspective { get; set; }
 
         [JsonIgnore]
         public bool IsEmpty =>
             Settings is null && (Skips is null || Skips.Count == 0) && Motion is null && MotionSettings is null && Plates is null && Vehicles is null
-            && EmptyParts is null && DetectionArea is null && RoadPerspective is null;
+            && EmptyParts is null && Joins is null && DetectionArea is null && RoadPerspective is null;
     }
 
     /// <summary>The stream settings, and (read only) the motion settings older versions kept here.</summary>
@@ -339,6 +369,14 @@ public static class VideoSidecar
         public double? Y { get; set; }
         public double? Width { get; set; }
         public double? Height { get; set; }
+    }
+
+    /// <summary>A join: the gaps it removed, the "no vehicles" marks it took away, the one it put (if any).</summary>
+    private sealed class JoinEntry
+    {
+        public List<Entry>? Gaps { get; set; }
+        public List<double>? RemovedEmpty { get; set; }
+        public double? AddedEmpty { get; set; }
     }
 
     private sealed class Entry

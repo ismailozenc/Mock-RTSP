@@ -44,9 +44,10 @@ public sealed partial class MainForm
     private Label _lblStreamPath = null!;
     private TextBox _streamPath = null!;
     private Button _addCamera = null!;
+    private CheckBox _skipEmpty = null!;
     private TableLayoutPanel _camerasLayout = null!;
     private Label _lblCameras = null!;
-    private FlowLayoutPanel _cameras = null!;
+    private NoJumpFlowPanel _cameras = null!;
     private Label _camerasHint = null!;
     private TextBox _log = null!;
     private StatusStrip _status = null!;
@@ -99,9 +100,10 @@ public sealed partial class MainForm
         _lblStreamPath = new Label();
         _streamPath = new TextBox();
         _addCamera = new Button();
+        _skipEmpty = new CheckBox();
         _camerasLayout = new TableLayoutPanel();
         _lblCameras = new Label();
-        _cameras = new FlowLayoutPanel();
+        _cameras = new NoJumpFlowPanel();
         _camerasHint = new Label();
         _log = new TextBox();
         _status = new StatusStrip();
@@ -216,13 +218,17 @@ public sealed partial class MainForm
         _streamPath.Width = 200;
         _addCamera.AutoSize = true;
         _addCamera.Text = "Add camera";
+        _skipEmpty.AutoSize = true;
+        _skipEmpty.Checked = true;
+        _skipEmpty.Margin = new Padding(14, 7, 3, 0);
+        _skipEmpty.Text = "Skip parts with no vehicles";
 
         _addRow.AutoSize = true;
         _addRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         _addRow.Dock = DockStyle.Fill;
         _addRow.Margin = new Padding(0, 4, 0, 0);
         _addRow.WrapContents = true;
-        _addRow.Controls.AddRange(new Control[] { _lblStreamPath, _streamPath, _addCamera });
+        _addRow.Controls.AddRange(new Control[] { _lblStreamPath, _streamPath, _addCamera, _skipEmpty });
 
         _filesLayout.ColumnCount = 1;
         _filesLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -316,6 +322,7 @@ public sealed partial class MainForm
         _files.SelectedIndexChanged += new EventHandler(OnFilesSelectionChanged);
         _addCamera.Click += new EventHandler(OnAddCameraClick);
         _cameras.Resize += new EventHandler(OnCamerasResize);
+        _skipEmpty.CheckedChanged += new EventHandler(OnSkipEmptyChanged);
 
         // Timer: refreshes the camera panels and picks up finished scans, four times a second.
         _timer.Interval = 250;

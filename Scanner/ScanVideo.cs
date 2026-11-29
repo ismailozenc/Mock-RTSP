@@ -28,6 +28,7 @@ internal sealed class ScanVideo : IDisposable
     private List<PlateMark> _plates = new();
     private List<VehicleMark> _vehicles = new();
     private List<double> _emptyParts = new();
+    private List<PartJoin> _joins = new();               // parts joined into one, to split again
     private readonly List<double> _toCheck = new();     // moments in parts prefilled and not looked at yet
     private MotionProfile? _liveMotion;                 // measured so far by a running motion scan
 
@@ -65,6 +66,9 @@ internal sealed class ScanVideo : IDisposable
     public IReadOnlyList<VehicleMark> Vehicles => _vehicles;
 
     public IReadOnlyList<double> EmptyParts => _emptyParts;
+
+    /// <summary>Parts joined into one (oldest first), each with what it removed, so it can be split again.</summary>
+    public IReadOnlyList<PartJoin> Joins => _joins;
 
     public ReadArea ReadArea { get; private set; } = ReadArea.WholePicture;
 
@@ -113,6 +117,7 @@ internal sealed class ScanVideo : IDisposable
             _plates = saved.Plates;
             _vehicles = saved.Vehicles;
             _emptyParts = saved.EmptyParts;
+            _joins = saved.Joins;
             ReadArea = saved.ReadArea;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -143,6 +148,77 @@ internal sealed class ScanVideo : IDisposable
         Save(VideoChange.Gaps);
     }
 
+    // ===================================================================== joining parts
+
+    /// <summary>The joins inside a part (it was made by joining parts), latest last.</summary>
+    public List<PartJoin> JoinsIn(PlayingPart part) =>
+        _joins.Where(j => j.Start >= part.Start - 0.001 && j.End <= part.End + 0.001).ToList();
+
+    /// <summary>
+    /// Joins a playing part with the next one: the gap between them is removed, so they play and
+    /// are labelled as one part. Its vehicles stay. "No vehicles" marks are taken away unless both
+    /// parts had none (the joined part then gets one mark), so a part still to label is never
+    /// hidden in a part marked as empty. All of it is kept with the join for <see cref="Split"/>.
+    /// Returns a line for the log.
+    /// </summary>
+    public string JoinWithNext(PlayingPart part)
+    {
+        var parts = Parts;
+        int index = parts.FindIndex(p => Math.Abs(p.Start - part.Start) < 0.001);
+        if (index < 0 || index + 1 >= parts.Count)
+            throw new InvalidOperationException(Loc.T("Part {0} is the last part: there is no next part to join it with.", part.Number));
+
+        var next = parts[index + 1];
+        var gaps = _skips.Where(g => g.Start >= part.End - 0.001 && g.End <= next.Start + 0.001).ToList();
+        if (gaps.Count == 0)
+            throw new InvalidOperationException(Loc.T("There is no gap between part {0} and part {1}.", part.Number, next.Number));
+
+        var groups = VehicleLabels.Group(new[] { part, next }, _vehicles, _emptyParts, Duration);
+        bool bothEmpty = groups.All(g => g.MarkedEmpty && g.Vehicles.Count == 0);
+        var removed = _emptyParts.Where(t => part.Contains(t, Duration) || next.Contains(t, Duration)).ToList();
+        double? added = bothEmpty ? Math.Round((part.Start + next.End) / 2, 3) : null;
+
+        _skips = SkipRanges.Normalize(_skips.Except(gaps), Duration);
+        _emptyParts = VehicleLabels.NormalizeEmpty(_emptyParts.Except(removed).Concat(added is double a ? new[] { a } : Array.Empty<double>()), Duration);
+        _joins.Add(new PartJoin(gaps, removed, added));
+        Save(VideoChange.Gaps | VideoChange.Labels);
+
+        return Loc.T("Parts {0} and {1} joined into one ({2} to {3}); Split again undoes it.", part.Number, next.Number,
+            PlateMarks.FormatTime(part.Start), PlateMarks.FormatTime(next.End));
+    }
+
+    /// <summary>
+    /// Undoes the latest join inside a part: its gaps come back, and the "no vehicles" marks as they
+    /// were. Vehicles labelled meanwhile in what is a gap again are kept (Delete labels in gaps
+    /// removes them). Returns a line for the log.
+    /// </summary>
+    public string Split(PlayingPart part)
+    {
+        var join = JoinsIn(part).LastOrDefault()
+                   ?? throw new InvalidOperationException(Loc.T("Part {0} was not joined from other parts, so there is nothing to split.", part.Number));
+
+        _skips = SkipRanges.Normalize(_skips.Concat(join.Gaps), Duration);
+        var empty = _emptyParts.ToList();
+        if (join.AddedEmpty is double a)
+            empty.RemoveAll(t => Math.Abs(t - a) < 0.0005);
+        _emptyParts = VehicleLabels.NormalizeEmpty(empty.Concat(join.RemovedEmpty), Duration);
+        _joins.Remove(join);
+        Save(VideoChange.Gaps | VideoChange.Labels);
+
+        int outside = VehicleLabels.CountOutside(Parts, _vehicles, _emptyParts, Duration);
+        return Loc.T("Part {0} split again at its {1} gap(s).", part.Number, join.Gaps.Count)
+               + (outside > 0 ? " " + Loc.T("{0} label(s) are now in gaps (Delete labels in gaps removes them).", outside) : string.Empty);
+    }
+
+    /// <summary>Gaps picked again from the motion data replace every gap: the joins no longer apply.</summary>
+    private void ForgetJoins()
+    {
+        if (_joins.Count == 0)
+            return;
+        Say($"{Name}: the gaps were picked again, so the {_joins.Count} join(s) of parts were replaced too.");
+        _joins.Clear();
+    }
+
     /// <summary>What a running motion scan measured so far (shown, not saved).</summary>
     public void ShowLiveMotion(MotionProfile? soFar)
     {
@@ -162,6 +238,7 @@ internal sealed class ScanVideo : IDisposable
 
         if (replace)
         {
+            ForgetJoins();
             MotionSettings = settings;
             _skips = settings.StillParts(motion, Duration);
             double cut = _skips.Sum(r => r.Length);
@@ -193,6 +270,7 @@ internal sealed class ScanVideo : IDisposable
         if (SavedMotion is null)
             throw new InvalidOperationException($"{Name} has no motion data yet: scan it first.");
 
+        ForgetJoins();
         MotionSettings = settings;
         _skips = settings.StillParts(SavedMotion, Duration);
         Say($"{Name}: gaps picked again ({settings.Describe()}): {_skips.Count} gap(s), {Parts.Count} playing part(s).");
@@ -334,8 +412,9 @@ internal sealed class ScanVideo : IDisposable
     /// <summary>
     /// Fills one part that has no labels yet (no vehicles, not checked as empty) with the cars read in
     /// it: each at its best read's time, with its most likely direction and its plate (voted, or the
-    /// best guess). Cars seen in fewer than [Travel] MinReads pictures are left out as glimpses; a part
-    /// with a car whose direction nothing tells is left to label. A prefilled part is marked to check.
+    /// best guess). A car whose plate was read even once is a candidate and is used; a car with no
+    /// plate text needs [Travel] MinReads pictures (else it is left out as a glimpse). A part with a
+    /// car whose direction nothing tells is left to label. A prefilled part is marked to check.
     /// Returns a note when the part had cars to prefill (added = 0: left to label), else null.
     /// </summary>
     private string? PrefillPart(PlayingPart part, out int added)
@@ -345,7 +424,7 @@ internal sealed class ScanVideo : IDisposable
             return null;
 
         int minReads = PlateScanSettings.BirelPlakaFactory.Travel.MinReads;
-        var cars = Reading.CarsIn(part, Duration).Where(c => c.Reads >= minReads).ToList();
+        var cars = Reading.CarsIn(part, Duration).Where(c => c.Plate.Length > 0 || c.Reads >= minReads).ToList();
         if (cars.Count == 0)
             return null;
         if (cars.Any(c => c.MostLikelyDirection is null))
@@ -371,7 +450,7 @@ internal sealed class ScanVideo : IDisposable
 
         try
         {
-            VideoSidecar.SaveScan(Path, new ScanData(_skips, SavedMotion, MotionSettings, _plates, _vehicles, _emptyParts, ReadArea));
+            VideoSidecar.SaveScan(Path, new ScanData(_skips, SavedMotion, MotionSettings, _plates, _vehicles, _emptyParts, ReadArea, _joins));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {

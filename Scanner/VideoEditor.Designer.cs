@@ -52,6 +52,8 @@ public sealed partial class VideoEditor
     private Button _addVehicle = null!;
     private Button _removeVehicle = null!;
     private CheckBox _noVehicles = null!;
+    private Button _joinNext = null!;
+    private Button _split = null!;
     private Label _carsTitle = null!;
     private ImageList _plateImages = null!;
     private ListView _cars = null!;
@@ -125,6 +127,8 @@ public sealed partial class VideoEditor
         _colDirection = new DataGridViewComboBoxColumn();
         _colPlate = new DataGridViewTextBoxColumn();
         _partTools = new FlowLayoutPanel();
+        _joinNext = new Button();
+        _split = new Button();
         _addVehicle = new Button();
         _removeVehicle = new Button();
         _noVehicles = new CheckBox();
@@ -334,6 +338,11 @@ public sealed partial class VideoEditor
         _noVehicles.AutoSize = true;
         _noVehicles.Margin = new Padding(10, 7, 3, 3);
         _noVehicles.Text = "No vehicles in this part";
+        _joinNext.AutoSize = true;
+        _joinNext.Margin = new Padding(10, 3, 3, 3);
+        _joinNext.Text = "Join with next part";
+        _split.AutoSize = true;
+        _split.Text = "Split again";
 
         _partTools.AutoSize = true;
         _partTools.Dock = DockStyle.Fill;
@@ -343,6 +352,8 @@ public sealed partial class VideoEditor
         _partTools.Controls.Add(_addVehicle);
         _partTools.Controls.Add(_removeVehicle);
         _partTools.Controls.Add(_noVehicles);
+        _partTools.Controls.Add(_joinNext);
+        _partTools.Controls.Add(_split);
 
 
 
@@ -517,6 +528,10 @@ public sealed partial class VideoEditor
         _table.CellEndEdit += new DataGridViewCellEventHandler(OnCellEndEdit);
         _table.CurrentCellDirtyStateChanged += new EventHandler(OnCurrentCellDirty);
         _noVehicles.CheckedChanged += new EventHandler(OnNoVehiclesChanged);
+        _joinNext.Click += new EventHandler(OnJoinNextClick);
+        _split.Click += new EventHandler(OnSplitClick);
+        _timeline.JoinPartsRequested += new EventHandler<double>(OnTimelineJoin);
+        _timeline.SplitPartRequested += new EventHandler<double>(OnTimelineSplit);
         _player.PositionChanged += new EventHandler(OnPlayerPositionChanged);
         _timeline.SeekRequested += new EventHandler<double>(OnTimelineSeek);
         _timeline.SkipRangesChanged += new EventHandler(OnTimelineSkipsChanged);

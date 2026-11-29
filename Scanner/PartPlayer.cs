@@ -161,14 +161,20 @@ public sealed class PartPlayer : Control
         Invalidate();
     }
 
-    /// <summary>Plays a part of the video from its start, looping if Loop is ticked.</summary>
-    public void PlayPart(double startSeconds, double endSeconds)
+    /// <summary>
+    /// Plays a part of the video from its start, looping if Loop is ticked; or, with
+    /// <paramref name="showAt"/>, shows that moment of it paused (one decode, no jump to the start first).
+    /// </summary>
+    public void PlayPart(double startSeconds, double endSeconds, double? showAt = null)
     {
         _start = Math.Max(0, startSeconds);
         _end = Math.Max(_start + 0.05, endSeconds);
-        _paused = false;
+        _paused = showAt is null;
         ResetZoom();
-        SeekTo(_start, keepPaused: false);
+        if (showAt is double at)
+            SeekTo(Clamp(at, _start, _end), keepPaused: true);
+        else
+            SeekTo(_start, keepPaused: false);
     }
 
     /// <summary>Shows a moment of the part, paused (for example the time of a labelled vehicle).</summary>

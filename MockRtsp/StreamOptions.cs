@@ -24,6 +24,7 @@ public sealed class StreamOptions
 {
     // ---- Video (per camera) ----
     public bool Loop { get; set; } = true;          // at the end: start again, or hold the last frame
+    public bool SkipEmptyParts { get; set; } = true; // also jump over parts the scanner marked "no vehicles" (the marks stay)
     public int BitrateKbps { get; set; }            // 0 = encoder default
     public int KeyframeInterval { get; set; }       // frames, 0 = one keyframe per second
     public int Width { get; set; }                  // 0 = keep the source size

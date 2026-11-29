@@ -9,7 +9,8 @@ namespace MockRtsp;
 ///   Click or drag           jump to that moment (SeekRequested, raised on release)
 ///   Drag a red edge         move where a skip range starts or ends (SkipRangesChanged)
 ///   Shift + drag            draw a new skip range
-///   Right-click             delete a skip range, add one, or clear them all; label a playing part
+///   Right-click             delete a skip range, add one, or clear them all; label a playing part;
+///                           join the parts either side of a gap, or split a joined part again
 ///   Double-click the labels strip (under the play strip): label that playing part
 ///   Mouse wheel             scroll; Ctrl + wheel zooms around the mouse
 /// With <see cref="EditSkips"/> off (the RTSP app, which only shows what the scanner found) the
@@ -61,6 +62,33 @@ public sealed class Timeline : Control
 
     /// <summary>False: the skips are only shown (no edges to drag, no Shift + drag, no skip menu).</summary>
     public bool EditSkips { get; set; } = true;
+
+    /// <summary>Raised when the user asks to join the two playing parts either side of a gap, with a moment in the gap.</summary>
+    public event EventHandler<double>? JoinPartsRequested;
+
+    /// <summary>Raised when the user asks to split a joined part again, with a moment in it.</summary>
+    public event EventHandler<double>? SplitPartRequested;
+
+    /// <summary>Whether the part at a moment was joined from several (so the menu offers to split it).</summary>
+    public Func<double, bool>? IsJoinedAt { get; set; }
+
+    /// <summary>
+    /// True: the playing parts checked as having no vehicles are shown as skipped (blue-grey), as the
+    /// RTSP app streams them with "Skip parts with no vehicles" on.
+    /// </summary>
+    public bool EmptyPartsSkipped
+    {
+        get => _emptyPartsSkipped;
+        set
+        {
+            if (_emptyPartsSkipped == value)
+                return;
+            _emptyPartsSkipped = value;
+            Invalidate();
+        }
+    }
+
+    private bool _emptyPartsSkipped;
 
     public Timeline()
     {
@@ -273,6 +301,22 @@ public sealed class Timeline : Control
     private List<PartLabels> LabelGroups() =>
         VehicleLabels.Group(VehicleLabels.PlayingParts(_skips, _duration), _vehicles, _emptyParts, _duration);
 
+    /// <summary>The parts with no vehicles shown as skipped (none unless <see cref="EmptyPartsSkipped"/>).</summary>
+    private List<SkipRange> EmptySkips()
+    {
+        if (!_emptyPartsSkipped || _emptyParts.Count == 0)
+            return new List<SkipRange>();
+        // None when skipping them would leave nothing to play (the camera then plays them).
+        var gaps = MockRtsp.SkipRanges.Normalize(_skips, _duration);
+        return VehicleLabels.StreamedSkips(gaps, _vehicles, _emptyParts, _duration, true).SequenceEqual(gaps)
+            ? new List<SkipRange>()
+            : VehicleLabels.EmptyPartRanges(gaps, _vehicles, _emptyParts, _duration);
+    }
+
+    /// <summary>True when a moment is not streamed: in a gap, or in a part with no vehicles shown as skipped.</summary>
+    private bool IsSkipped(double seconds, bool skipsApply, List<SkipRange> emptySkips) =>
+        (skipsApply && RangeAt(seconds) >= 0) || emptySkips.Any(r => r.Contains(seconds));
+
     private int TimeToX(double seconds) => (int)Math.Round((seconds - _scrollSeconds) * _pixelsPerSecond);
 
     private double XToTime(int x) => Clamp(_scrollSeconds + x / Math.Max(_pixelsPerSecond, 0.0001), 0, _duration);
@@ -285,7 +329,9 @@ public sealed class Timeline : Control
 
     private void FollowPlayhead()
     {
-        if (_drag != DragMode.None || _pixelsPerSecond <= 0 || DateTime.UtcNow - _userScrolledAt < TimeSpan.FromSeconds(4))
+        // Not while the mouse is over the timeline: the view would move under it (a click would
+        // land somewhere else than aimed at, a preview being looked at would change).
+        if (_drag != DragMode.None || _hoverX >= 0 || _pixelsPerSecond <= 0 || DateTime.UtcNow - _userScrolledAt < TimeSpan.FromSeconds(4))
             return;
 
         int x = TimeToX(_position);
@@ -409,6 +455,7 @@ public sealed class Timeline : Control
         int height = bar.Height - 8;
         int bottom = bar.Bottom - 4;
         bool skipsApply = MockRtsp.SkipRanges.LeavesSomethingToPlay(_skips, _duration);
+        var emptySkips = EmptySkips();
 
         using var quiet = new SolidBrush(Color.FromArgb(110, 120, 200, 120));
         using var moving = new SolidBrush(Color.FromArgb(70, 200, 80));
@@ -429,7 +476,7 @@ public sealed class Timeline : Control
                 continue;
 
             int h = Math.Max(2, (int)Math.Round(Math.Min(1, percent / _motionScale) * height));
-            bool skipped = skipsApply && RangeAt(from + 0.5 / Math.Max(_pixelsPerSecond, 0.0001)) >= 0;
+            bool skipped = IsSkipped(from + 0.5 / Math.Max(_pixelsPerSecond, 0.0001), skipsApply, emptySkips);
 
             Brush brush = skipped ? cut : percent >= _motionThreshold ? moving : quiet;
             g.FillRectangle(brush, x, bottom - h, 1, h);
@@ -456,6 +503,18 @@ public sealed class Timeline : Control
 
         using (var plays = new SolidBrush(Color.FromArgb(46, 160, 67)))
             g.FillRectangle(plays, rect);
+
+        // Parts with no vehicles, skipped by the RTSP app: blue-grey, so they are told apart from gaps.
+        using (var empty = new SolidBrush(Color.FromArgb(95, 115, 160)))
+        {
+            foreach (var range in EmptySkips())
+            {
+                int x1 = Clamp(TimeToX(range.Start), 0, ViewWidth);
+                int x2 = Clamp(TimeToX(range.End), 0, ViewWidth);
+                if (x2 >= x1 && x1 < ViewWidth)
+                    g.FillRectangle(empty, x1, rect.Top, Math.Max(1, x2 - x1), rect.Height);
+            }
+        }
 
         if (!MockRtsp.SkipRanges.LeavesSomethingToPlay(_skips, _duration))
             return;
@@ -562,6 +621,23 @@ public sealed class Timeline : Control
     private void DrawSkipAreas(Graphics g)
     {
         var bar = BarArea;
+        using (var emptyFill = new SolidBrush(Color.FromArgb(52, 60, 80)))
+        {
+            foreach (var range in EmptySkips())
+            {
+                int x1 = TimeToX(range.Start);
+                int x2 = TimeToX(range.End);
+                if (x2 < 0 || x1 > ViewWidth)
+                    continue;
+
+                var rect = new Rectangle(x1, bar.Top + 2, Math.Max(1, x2 - x1), bar.Height - 4);
+                g.FillRectangle(emptyFill, rect);
+                if (rect.Width > 90)
+                    TextRenderer.DrawText(g, Loc.T("no vehicles: skipped"), Font, new Rectangle(rect.Left + 6, rect.Top + 1, rect.Width - 10, Font.Height + 2),
+                        Color.FromArgb(160, 180, 230), TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis);
+            }
+        }
+
         using var fill = new SolidBrush(Color.FromArgb(70, 50, 52));
 
         foreach (var range in _skips)
@@ -591,6 +667,7 @@ public sealed class Timeline : Control
 
         var bar = BarArea;
         bool skipsApply = MockRtsp.SkipRanges.LeavesSomethingToPlay(_skips, _duration);
+        var emptySkips = EmptySkips();
         using var small = new Font(Font.FontFamily, (float)Math.Max(6.5, Font.Size - 1.5));
         int nextFreeX = int.MinValue;
 
@@ -600,7 +677,7 @@ public sealed class Timeline : Control
             if (x < -1 || x > ViewWidth + 1)
                 continue;
 
-            bool skipped = skipsApply && RangeAt(plate.Time) >= 0;
+            bool skipped = IsSkipped(plate.Time, skipsApply, emptySkips);
             var color = skipped ? Color.FromArgb(150, 150, 150) : Color.Gold;
 
             using (var pen = new Pen(Color.FromArgb(170, color)))
@@ -760,7 +837,8 @@ public sealed class Timeline : Control
             return;
 
         int index = _skips.FindIndex(r => r.Contains(seconds));
-        string caption = FormatPrecise(seconds) + (index >= 0 ? Loc.T("  (skipped)") : string.Empty);
+        bool emptySkipped = index < 0 && EmptySkips().Any(r => r.Contains(seconds));
+        string caption = FormatPrecise(seconds) + (index >= 0 ? Loc.T("  (skipped)") : emptySkipped ? Loc.T("  (no vehicles: skipped)") : string.Empty);
 
         // Plates within a few pixels of the mouse.
         double near = Math.Max(0.3, 6 / Math.Max(_pixelsPerSecond, 0.0001));
@@ -778,7 +856,7 @@ public sealed class Timeline : Control
             : Loc.T("Making previews {0}%", 100 * _strip.Count / Math.Max(1, _strip.ExpectedCount));
 
         var imageSize = _strip is null ? new Size(192, 108) : new Size(_strip.Width, _strip.Height);
-        _preview.SetContent(image, imageSize, caption, note, index >= 0);
+        _preview.SetContent(image, imageSize, caption, note, index >= 0 || emptySkipped);
 
         // Centred over the mouse, just above the timeline, kept on the screen.
         var screen = Screen.FromControl(this).WorkingArea;
@@ -962,7 +1040,9 @@ public sealed class Timeline : Control
         switch (drag)
         {
             case DragMode.Seek:
-                _position = _dragSeconds;           // show it there straight away
+                // The owner moves the playhead (Position) to where it really goes: a moment in a gap
+                // plays from the gap's end, the scanner refuses one in a gap. Setting it here first
+                // made the playhead jump there and back.
                 SeekRequested?.Invoke(this, _dragSeconds);
                 break;
 
@@ -1003,12 +1083,19 @@ public sealed class Timeline : Control
             var range = _skips[index];
             menu.Items.Add(Loc.T("Delete skip {0} - {1}", FormatPrecise(range.Start), FormatPrecise(range.End)), null,
                 (_, _) => ReplaceSkips(_skips.Where((_, i) => i != index).ToList()));
+
+            // A gap between two playing parts: join them into one (kept, so it can be split again).
+            if (JoinPartsRequested is not null && range.Start > 0.05 && range.End < _duration - 0.05)
+                menu.Items.Add(Loc.T("Join the parts either side of this gap into one"), null, (_, _) => JoinPartsRequested?.Invoke(this, seconds));
         }
         else
         {
             menu.Items.Add(Loc.T("Add a 5 s skip at {0}", FormatPrecise(seconds)), null,
                 (_, _) => ReplaceSkips(_skips.Append(new SkipRange(seconds, Math.Min(_duration, seconds + 5))).ToList()));
         }
+
+        if (EditSkips && index < 0 && SplitPartRequested is not null && IsJoinedAt?.Invoke(seconds) == true)
+            menu.Items.Add(Loc.T("Split this joined part again"), null, (_, _) => SplitPartRequested?.Invoke(this, seconds));
 
         if (EditSkips)
         {

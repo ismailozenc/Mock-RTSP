@@ -296,6 +296,7 @@ internal sealed class PlateScanner : IDisposable
         foreach (var part in parts)
         {
             cancel.ThrowIfCancellationRequested();
+            _fallbackPhotos.Clear();
             var travel = new TravelEstimator(TicksPerSecond);
             var groups = new ReadGroups(policy, _ocrConfig.Alphabet, TicksPerSecond);
             int frames = 0;
@@ -321,6 +322,7 @@ internal sealed class PlateScanner : IDisposable
                             time, DateTime.UnixEpoch.AddMilliseconds(time), tracks[i]);
                         var (_, closedNow) = groups.Add(read, () => new RgbFrame((byte[])rgb.Clone(), width, height));
                         closed.AddRange(closedNow);
+                        KeepFallbackPhoto(read, rgb, width, height);
                     }
                 }
 
@@ -453,6 +455,11 @@ internal sealed class PlateScanner : IDisposable
                 carJpeg = photo.Jpeg(Grow(best.Box, 2.5f, 5f), maxWidth: 480);
             }
 
+            // No photo from Birel Plaka's choice (every read was below its box confidence minimum, so
+            // none was a candidate): the best read of the car's track, so even a car seen once has its picture.
+            if (plateJpeg is null && _fallbackPhotos.TryGetValue(view.TrackKey, out var fallback))
+                (plateJpeg, carJpeg) = (fallback.Plate, fallback.Car);
+
             return new PlateCar(
                 Seconds(reads.Min(r => r.Time)),
                 Seconds(reads.Max(r => r.Time)),
@@ -478,7 +485,7 @@ internal sealed class PlateScanner : IDisposable
     /// <summary>Why a car's plate was not decided, in the words of Birel Plaka's ConsensusText.</summary>
     private string Reason(GroupView view) => view.Reason switch
     {
-        UndecidedReason.TooFewReads => $"Too few reads ({view.Votes}, at least {_settings.Rules.MinReads} needed)",
+        UndecidedReason.TooFewReads => view.Votes == 1 ? "Candidate: read once" : $"Candidate: read {view.Votes} times",
         UndecidedReason.NothingRead => "No characters could be read",
         UndecidedReason.CutOff => "Plate may be cut off: most reads touch the edge of the detection area",
         UndecidedReason.TooFewCover => $"Character {view.ReasonPosition} was seen by too few reads",
@@ -487,6 +494,22 @@ internal sealed class PlateScanner : IDisposable
         UndecidedReason.DissentingReads => "Several reads did not fit this plate (another car on the same spot?)",
         _ => view.Reason.ToString()
     };
+
+    /// <summary>Per track (car): the crops of its best read so far, for a car Birel Plaka keeps no photo of.</summary>
+    private readonly Dictionary<object, (float Score, byte[]? Plate, byte[]? Car)> _fallbackPhotos = new();
+
+    /// <summary>Keeps the crops of a read when it is the best of its car so far (text read, then the surest box and characters).</summary>
+    private void KeepFallbackPhoto(Birel_Plaka.PlateRead read, byte[] rgb, int width, int height)
+    {
+        if (read.TrackKey is not { } key)
+            return;
+        float score = (read.Text.Length > 0 ? 2 : 0) + read.DetectionConfidence + read.WeakestConfidence;
+        if (_fallbackPhotos.TryGetValue(key, out var kept) && kept.Score >= score)
+            return;
+
+        var frame = new RgbFrame(rgb, width, height);
+        _fallbackPhotos[key] = (score, frame.Jpeg(Grow(read.Box, 0.15f, 0.35f), maxWidth: 360), frame.Jpeg(Grow(read.Box, 2.5f, 5f), maxWidth: 480));
+    }
 
     private static double Seconds(long ticks) => Math.Round(ticks / TicksPerSecond, 3);
 

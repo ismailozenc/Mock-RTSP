@@ -53,6 +53,13 @@ public sealed class VideoFile : IDisposable
     /// <summary>Moments in playing parts that were checked and have no vehicles, so those parts count as labelled.</summary>
     public IReadOnlyList<double> EmptyParts => _emptyParts;
 
+    /// <summary>What a camera jumps over: the gaps and, with <paramref name="skipEmptyParts"/>, the parts marked as having no vehicles.</summary>
+    public IReadOnlyList<SkipRange> StreamedSkips(bool skipEmptyParts) =>
+        VehicleLabels.StreamedSkips(_skips, _vehicles, _emptyParts, Duration, skipEmptyParts);
+
+    /// <summary>The playing parts marked as having no vehicles.</summary>
+    public int EmptyPartCount => VehicleLabels.EmptyPartRanges(_skips, _vehicles, _emptyParts, Duration).Count;
+
     /// <summary>How many playing parts there are, how many are labelled, and the vehicles in them.</summary>
     public LabelSummary LabelSummary => VehicleLabels.Summarize(_skips, _vehicles, _emptyParts, Duration);
 

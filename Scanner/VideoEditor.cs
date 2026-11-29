@@ -31,6 +31,12 @@ public sealed partial class VideoEditor : UserControl
     {
         InitializeComponent();
         SetDirectionChoices();
+
+        // Parts with no vehicles are shown as the RTSP app streams them by default: skipped.
+        _timeline.EmptyPartsSkipped = true;
+        _timeline.IsJoinedAt = seconds => _video is { } video
+                                          && _parts.FirstOrDefault(p => p.Contains(seconds, video.Duration)) is { } part
+                                          && video.JoinsIn(part).Count > 0;
         ShowNoVideo();
     }
 
@@ -335,8 +341,14 @@ public sealed partial class VideoEditor : UserControl
             return;
         }
 
-        if (index != _current && !Select(index))
+        // Another part: open it at that moment straight away (opening it at its start first made
+        // the player and the playhead jump there and back).
+        if (index != _current)
+        {
+            Select(index, seconds);
             return;
+        }
+
         _player.ShowMoment(seconds);
     }
 
@@ -545,6 +557,7 @@ public sealed partial class VideoEditor : UserControl
                 described = Loc.T("{0}   [{1} read]", described, read);
             item.SubItems[4].Text = check ? Loc.T("to check: {0}", described) : described;
             item.SubItems[3].Text = Loc.T("{0} s", _parts[i].Length.ToString("0.0"));
+            item.SubItems[0].Text = video.JoinsIn(_parts[i]).Count > 0 ? Loc.T("{0} (joined)", _parts[i].Number) : _parts[i].Number.ToString();
             item.ForeColor = !groups[i].IsLabelled ? Color.DarkOrange : check ? Color.RoyalBlue : SystemColors.WindowText;
         }
 
@@ -565,6 +578,66 @@ public sealed partial class VideoEditor : UserControl
         _player.Stop();
         _table.Rows.Clear();
         _table.Enabled = _addVehicle.Enabled = _removeVehicle.Enabled = _noVehicles.Enabled = false;
+        _joinNext.Enabled = _split.Enabled = false;
+    }
+
+    // ===================================================================== joining parts
+
+    /// <summary>Joins the part shown with the next one (the gap between them plays too); Split again undoes it.</summary>
+    private void OnJoinNextClick(object? sender, EventArgs e)
+    {
+        if (_current >= 0 && _current < _parts.Count)
+            Join(_parts[_current]);
+    }
+
+    private void OnSplitClick(object? sender, EventArgs e)
+    {
+        if (_current >= 0 && _current < _parts.Count)
+            Split(_parts[_current]);
+    }
+
+    /// <summary>Right-click on a gap: join the parts either side of it.</summary>
+    private void OnTimelineJoin(object? sender, double seconds)
+    {
+        if (_video is null)
+            return;
+        var before = _parts.LastOrDefault(p => p.End <= seconds + 0.001);
+        if (before is not null)
+            Join(before);
+    }
+
+    private void OnTimelineSplit(object? sender, double seconds)
+    {
+        if (_video is not null && _parts.FirstOrDefault(p => p.Contains(seconds, _video.Duration)) is { } part)
+            Split(part);
+    }
+
+    private void Join(PlayingPart part)
+    {
+        if (_video is not { CanEdit: true } video || !CommitCurrent(quiet: false))
+            return;
+        try
+        {
+            Status(video.JoinWithNext(part));
+        }
+        catch (InvalidOperationException ex)
+        {
+            Status(ex.Message);
+        }
+    }
+
+    private void Split(PlayingPart part)
+    {
+        if (_video is not { CanEdit: true } video || !CommitCurrent(quiet: false))
+            return;
+        try
+        {
+            Status(video.Split(part));
+        }
+        catch (InvalidOperationException ex)
+        {
+            Status(ex.Message);
+        }
     }
 
     private void OnPartSelectionChanged(object? sender, ListViewItemSelectionChangedEventArgs e)
@@ -578,7 +651,8 @@ public sealed partial class VideoEditor : UserControl
     }
 
     /// <summary>Shows a part. Keeps the edits of the part shown before; returns false if those are wrong.</summary>
-    private bool Select(int index)
+    /// <param name="at">A moment of the part to show, paused (a click on the timeline); null plays it from the start.</param>
+    private bool Select(int index, double? at = null)
     {
         if (_video is not { } video || index < 0 || index >= _parts.Count)
             return false;
@@ -595,7 +669,7 @@ public sealed partial class VideoEditor : UserControl
         LoadTable();
         _table.Enabled = _addVehicle.Enabled = _removeVehicle.Enabled = video.CanEdit;
         SelectInList(index);
-        _player.PlayPart(part.Start, part.End);
+        _player.PlayPart(part.Start, part.End, at);
         ShowCars();
         return true;
     }
@@ -624,6 +698,8 @@ public sealed partial class VideoEditor : UserControl
 
             _noVehicles.Checked = group.Vehicles.Count == 0 && group.MarkedEmpty;
             _noVehicles.Enabled = video.CanEdit && group.Vehicles.Count == 0;
+            _joinNext.Enabled = video.CanEdit && _current + 1 < _parts.Count;
+            _split.Enabled = video.CanEdit && video.JoinsIn(_parts[_current]).Count > 0;
             ShowPartTitle();
         }
         finally
@@ -861,7 +937,8 @@ public sealed partial class VideoEditor : UserControl
             {
                 var car = _partCars[i];
                 _plateImages.Images.Add(Thumbnail(car.PlateJpeg));
-                var item = new ListViewItem(car.Decided ? car.Plate : car.Plate + " ?", i);
+                bool candidate = !car.Decided && car.Votes < PlateScanSettings.BirelPlakaFactory.Rules.MinReads;
+                var item = new ListViewItem(car.Decided || candidate ? car.Plate : car.Plate + " ?", i);
                 item.SubItems.Add(DirectionText(car));
                 item.SubItems.Add(PlateMarks.FormatTime(car.Time));
                 item.SubItems.Add(car.Reads.ToString());
@@ -900,7 +977,12 @@ public sealed partial class VideoEditor : UserControl
     private string Result(PlateCar car)
     {
         // Reasons are saved in English with the reading; shown in the current language.
-        string result = car.Decided ? Loc.T("decided ({0} reads agree)", car.Votes) : car.Reason is { } reason ? Loc.Translate(reason) : Loc.T("not decided");
+        // Fewer reads than Birel Plaka's consensus needs: a candidate (seen once is enough), not a failure.
+        // Also for readings saved before, whose reason says "Too few reads".
+        string result = car.Decided ? Loc.T("decided ({0} reads agree)", car.Votes)
+            : car.Votes < PlateScanSettings.BirelPlakaFactory.Rules.MinReads && car.Plate.Length > 0
+                ? Loc.T(car.Reads == 1 ? "candidate: read once" : "candidate: read {0} times", car.Reads)
+            : car.Reason is { } reason ? Loc.Translate(reason) : Loc.T("not decided");
         return _used.Contains(car) ? Loc.T("added; {0}", result) : result;
     }
 
