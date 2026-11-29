@@ -13,9 +13,12 @@ namespace MockRtsp;
 /// pictures and the control shows them at the video's own pace, looping by default. Independent of
 /// any camera: it reads the file itself.
 ///   Play/Pause, one frame back or forward, back to the start of the part, speed, loop
+///   Click the picture: pause, click again: play (as in other players)
 ///   Click or drag the bar under the picture: jump within the part
 ///   Mouse wheel: zoom around the mouse (to read a plate); drag: move the zoomed picture;
-///   double-click: whole picture again
+///   double-click: whole picture again (the play state stays as it was)
+/// Each picture's time is the video's own (FFmpeg's showinfo), so a step lands on the next or
+/// previous frame exactly; the last frames shown are kept, so stepping back is instant.
 ///   Keys (click the picture first): Space play/pause, Left/Right one frame back/forward
 /// It also shows where plates are read (<see cref="Area"/>) and lets it be drawn, as on a camera in
 /// Birel Plaka: R edits the detection area, P the road perspective (see <see cref="SetEditing"/>).
@@ -28,6 +31,7 @@ public sealed class PartPlayer : Control
     private static readonly double[] Speeds = { 0.25, 0.5, 1.0, 2.0 };
     private const int MaxDecodeWidth = 1600;    // enough to read plates; keeps the pipe and drawing light
     private const int ProgressHeight = 14;
+    private const int HistoryFrames = 20;      // pictures kept for stepping back without decoding again
 
     private readonly FlowLayoutPanel _bar = new();
     private readonly Button _playPause = new();
@@ -59,6 +63,13 @@ public sealed class PartPlayer : Control
     private PointF _focus = new(0.5f, 0.5f);    // the picture point (0 to 1) at the centre of the view
     private Point? _panFrom;
     private bool _seekDragging;
+    private Point? _clickFrom;                  // left button down on the picture: a click if it does not move
+    private bool _clickToggled;                 // the last click paused or played (a double-click undoes it)
+
+    // The pictures shown last, oldest first; the decoder carries on after the last one. While
+    // stepping back, _browse is the index of the one shown (-1: the last one).
+    private readonly List<Frame> _history = new();
+    private int _browse = -1;
 
     // Plate reading area (fractions of the picture) and its editing.
     private ReadArea _area = ReadArea.WholePicture;
@@ -95,10 +106,20 @@ public sealed class PartPlayer : Control
         _frameBack.Text = "< Frame";
         _frameForward.Text = "Frame >";
         _toStart.Text = "|< Start";
+        // Flat dark buttons with white text: the player's light ForeColor is inherited by its
+        // children, which made system buttons light grey on light grey (unreadable).
         foreach (var button in new[] { _playPause, _frameBack, _frameForward, _toStart })
         {
             button.AutoSize = true;
-            button.UseVisualStyleBackColor = true;
+            button.FlatStyle = FlatStyle.Flat;
+            button.UseVisualStyleBackColor = false;
+            button.BackColor = Color.FromArgb(62, 62, 70);
+            button.ForeColor = Color.White;
+            button.FlatAppearance.BorderColor = Color.FromArgb(110, 110, 120);
+            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(82, 82, 92);
+            button.FlatAppearance.MouseDownBackColor = Color.FromArgb(100, 100, 112);
+            button.Margin = new Padding(3, 4, 3, 3);
+            button.Padding = new Padding(4, 0, 4, 0);
             button.TabStop = false;
         }
 
@@ -108,6 +129,8 @@ public sealed class PartPlayer : Control
         _speed.Items.AddRange(Speeds.Select(s => (object)(s.ToString("0.##", CultureInfo.InvariantCulture) + "x")).ToArray());
         _speed.SelectedIndex = Array.IndexOf(Speeds, 1.0);
         _speed.TabStop = false;
+        _speed.BackColor = SystemColors.Window;          // not the player's light-on-black colours
+        _speed.ForeColor = SystemColors.WindowText;
 
         _loop.Text = "Loop";
         _loop.Checked = true;
@@ -132,7 +155,11 @@ public sealed class PartPlayer : Control
         _playPause.Click += (_, _) => TogglePause();
         _frameBack.Click += (_, _) => StepFrame(-1);
         _frameForward.Click += (_, _) => StepFrame(+1);
-        _toStart.Click += (_, _) => SeekTo(_start, keepPaused: _paused);
+        _toStart.Click += (_, _) =>
+        {
+            SeekTo(_start, keepPaused: _paused);
+            Focus();
+        };
 
         _timer.Interval = 5;
         _timer.Tick += OnTick;
@@ -199,57 +226,121 @@ public sealed class PartPlayer : Control
     {
         _paused = !_paused;
         _nextDue = _clock.Elapsed.TotalSeconds;
-        if (!_paused && _decoder is null)
+
+        // Stepped back: the decoder is ahead of the picture shown, so play on from that picture.
+        if (!_paused && _browse >= 0 && _pictureTime is double shown)
+            SeekToFrame(shown, keepPaused: false);
+        else if (!_paused && _decoder is null)
             SeekTo(_pictureTime ?? _start, keepPaused: false);
         UpdateButtons();
         Focus();
     }
 
-    /// <summary>One picture forward (the next one decoded) or back (decoding again from just before).</summary>
+    /// <summary>
+    /// One picture forward or back, paused. Forward: the next picture decoded (after stepping back:
+    /// the next one kept). Back: the one before, from the pictures kept; when none is kept, the
+    /// pictures before are decoded again (up to <see cref="HistoryFrames"/>, so the next steps back
+    /// are instant).
+    /// </summary>
     private void StepFrame(int direction)
     {
         _paused = true;
-        double now = _pictureTime ?? _start;
 
-        if (direction > 0 && _decoder is not null && _decoder.Frames.TryTake(out var frame, 1500))
-            Show(frame);
-        else if (direction > 0)
-            SeekTo(Math.Min(_end, now + 1 / FrameRate), keepPaused: true);
+        if (direction < 0)
+            StepBack();
         else
-            SeekTo(Math.Max(_start, now - 1 / FrameRate), keepPaused: true);
+            StepForward();
 
         UpdateButtons();
         Focus();
     }
 
-    /// <summary>Starts decoding at a moment; paused, it waits for that picture and shows it.</summary>
+    private void StepForward()
+    {
+        if (_browse >= 0)
+        {
+            _browse++;
+            var kept = _history[_browse];
+            if (_browse >= _history.Count - 1)
+                _browse = -1;
+            Display(kept);
+            return;
+        }
+
+        if (_decoder is not null && _decoder.Frames.TryTake(out var frame, 1500))
+        {
+            Show(frame);
+            return;
+        }
+
+        // Nothing decoded after this picture: the end of the part (stay), or the decoder stopped.
+        if (_decoder is { Frames.IsCompleted: true } || _pictureTime is not double now)
+            return;
+        SeekTo(now + 0.5 / FrameRate, keepPaused: true);
+    }
+
+    private void StepBack()
+    {
+        int at = _browse >= 0 ? _browse : _history.Count - 1;
+        if (at > 0)
+        {
+            _browse = at - 1;
+            Display(_history[_browse]);
+            return;
+        }
+
+        if (_pictureTime is not double now || now <= _start + 0.0015)
+            return;                                 // the first picture of the part
+        Frame? shown = at >= 0 && at < _history.Count ? _history[at] : null;
+
+        // Decode the pictures before this one again, from a little earlier, and keep them.
+        double from = Math.Max(_start, now - (HistoryFrames + 0.5) / FrameRate);
+        if (!StartDecoder(from))
+            return;
+
+        var before = new List<Frame>();
+        Frame? current = null;
+        while (_decoder!.Frames.TryTake(out var frame, 3000))
+        {
+            if (frame.Time >= now - 0.001)
+            {
+                current = frame;
+                break;
+            }
+            before.Add(frame);
+        }
+
+        if (before.Count == 0)
+        {
+            // Nothing earlier in the part: show this picture again.
+            if (current is not null)
+                Show(current, clearHistory: true);
+            return;
+        }
+
+        _history.Clear();
+        _history.AddRange(before);
+        current ??= shown;                          // the last picture of the part: nothing decoded after it
+        if (current is not null)
+            _history.Add(current);                  // the decoder carries on after this one
+        _browse = current is not null ? _history.Count - 2 : -1;
+        Display(before[^1]);
+        _timer.Start();
+    }
+
+    /// <summary>Shows the picture at exactly this time (a time of a picture shown before) and carries on from it.</summary>
+    private void SeekToFrame(double pictureTime, bool keepPaused) => SeekTo(pictureTime - 0.001, keepPaused);
+
+    /// <summary>Starts decoding at a moment (the first picture at or after it); paused, it waits for that picture and shows it.</summary>
     private void SeekTo(double seconds, bool keepPaused)
     {
         _paused = keepPaused;
-        StopDecoder();
-
-        if (_file is null || _ffmpeg is null || !File.Exists(_ffmpeg))
-        {
-            Invalidate();
+        if (!StartDecoder(Clamp(seconds, _start, Math.Max(_start, _end - 0.5 / FrameRate))))
             return;
-        }
-
-        seconds = Clamp(seconds, _start, Math.Max(_start, _end - 0.5 / FrameRate));
-        try
-        {
-            _decoder = Decoder.Start(_ffmpeg, _file, seconds, _end, _width, _height, FrameRate);
-            _message = null;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
-        {
-            _message = Loc.T("The video cannot be shown: {0}", ex.Message);
-            Invalidate();
-            return;
-        }
 
         // Show the first picture straight away, so a jump is seen even while paused.
-        if (_decoder.Frames.TryTake(out var first, 3000))
-            Show(first);
+        if (_decoder!.Frames.TryTake(out var first, 3000))
+            Show(first, clearHistory: true);
         else if (_decoder.Error is { } error)
             _message = Loc.T("FFmpeg could not decode this part: {0}", error);
 
@@ -257,6 +348,30 @@ public sealed class PartPlayer : Control
         _timer.Start();
         UpdateButtons();
         Invalidate();
+    }
+
+    /// <summary>A new decoder from a moment (the old one stops). False, with the reason shown, when it cannot start.</summary>
+    private bool StartDecoder(double seconds)
+    {
+        StopDecoder();
+        if (_file is null || _ffmpeg is null || !File.Exists(_ffmpeg))
+        {
+            Invalidate();
+            return false;
+        }
+
+        try
+        {
+            _decoder = Decoder.Start(_ffmpeg, _file, seconds, _end, _width, _height, FrameRate);
+            _message = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            _message = Loc.T("The video cannot be shown: {0}", ex.Message);
+            Invalidate();
+            return false;
+        }
     }
 
     private void OnTick(object? sender, EventArgs e)
@@ -296,8 +411,20 @@ public sealed class PartPlayer : Control
         }
     }
 
-    /// <summary>Puts a decoded picture on screen.</summary>
-    private void Show(Frame frame)
+    /// <summary>Puts a newly decoded picture on screen and keeps it for stepping back.</summary>
+    private void Show(Frame frame, bool clearHistory = false)
+    {
+        if (clearHistory || _browse >= 0)
+            _history.Clear();
+        _browse = -1;
+        _history.Add(frame);
+        if (_history.Count > HistoryFrames + 1)
+            _history.RemoveAt(0);
+        Display(frame);
+    }
+
+    /// <summary>Puts a picture on screen.</summary>
+    private void Display(Frame frame)
     {
         if (_picture is null || _picture.Width != _width || _picture.Height != _height)
         {
@@ -452,10 +579,15 @@ public sealed class PartPlayer : Control
             _seekDragging = true;
             Capture = true;
         }
-        else if (VideoArea.Contains(e.Location) && _zoom > 1.01)
+        else if (VideoArea.Contains(e.Location))
         {
-            _panFrom = e.Location;
-            Cursor = Cursors.SizeAll;
+            // A click (no drag) pauses or plays; the second press of a double-click does not.
+            _clickFrom = e.Clicks == 1 ? e.Location : null;
+            if (_zoom > 1.01)
+            {
+                _panFrom = e.Location;
+                Cursor = Cursors.SizeAll;
+            }
         }
     }
 
@@ -468,6 +600,9 @@ public sealed class PartPlayer : Control
             AreaMouseMove(e);
             return;
         }
+
+        if (_clickFrom is Point down && (Math.Abs(e.X - down.X) > SystemInformation.DragSize.Width || Math.Abs(e.Y - down.Y) > SystemInformation.DragSize.Height))
+            _clickFrom = null;                      // a drag (moving the zoomed picture), not a click
 
         if (_panFrom is Point from)
         {
@@ -503,15 +638,31 @@ public sealed class PartPlayer : Control
 
         _panFrom = null;
         Cursor = Cursors.Default;
+
+        _clickToggled = false;
+        if (_clickFrom is not null && e.Button == MouseButtons.Left && VideoArea.Contains(e.Location)
+            && _editing == AreaEdit.None && _picture is not null && _message is null)
+        {
+            TogglePause();
+            _clickToggled = true;
+        }
+        _clickFrom = null;
     }
 
     protected override void OnMouseDoubleClick(MouseEventArgs e)
     {
         base.OnMouseDoubleClick(e);
-        if (VideoArea.Contains(e.Location))
+        if (VideoArea.Contains(e.Location) && _editing == AreaEdit.None)
         {
             ResetZoom();
             Invalidate(VideoArea);
+
+            // The first click of the double-click paused or played: put that back.
+            if (_clickToggled)
+            {
+                TogglePause();
+                _clickToggled = false;
+            }
         }
     }
 
@@ -967,6 +1118,22 @@ public sealed class PartPlayer : Control
 
         public BlockingCollection<Frame> Frames { get; } = new(new ConcurrentQueue<Frame>(), 6);
 
+        /// <summary>The pictures' times from showinfo (seconds after the seek point), in order.</summary>
+        private readonly BlockingCollection<double> _times = new();
+
+        /// <summary>"pts_time:0.0629883" in a showinfo line (the picture line, which also has "n:").</summary>
+        private static double? PtsTime(string line)
+        {
+            int at = line.IndexOf("pts_time:", StringComparison.Ordinal);
+            if (at < 0 || !line.Contains(" n:", StringComparison.Ordinal))
+                return null;
+            at += "pts_time:".Length;
+            int end = at;
+            while (end < line.Length && (char.IsDigit(line[end]) || line[end] is '.' or '-' or 'e' or 'E' or '+'))
+                end++;
+            return double.TryParse(line.Substring(at, end - at), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : null;
+        }
+
         /// <summary>FFmpeg's last error lines, or null.</summary>
         public string? Error
         {
@@ -988,13 +1155,18 @@ public sealed class PartPlayer : Control
                 RedirectStandardError = true
             };
 
+            // The pictures' times count from the seek point as FFmpeg reads it (the rounded text).
+            string fromText = from.ToString("0.000", inv);
+            from = double.Parse(fromText, inv);
+
             foreach (var arg in new[]
                      {
-                         "-hide_banner", "-loglevel", "error", "-nostdin",
-                         "-ss", from.ToString("0.000", inv), "-i", file,
+                         // showinfo (at info level) gives each picture's own time; errors are told by their tag
+                         "-hide_banner", "-loglevel", "level+info", "-nostdin",
+                         "-ss", fromText, "-i", file,
                          "-t", Math.Max(0.05, to - from).ToString("0.000", inv),
                          "-map", "0:v:0", "-an", "-sn", "-dn",
-                         "-vf", $"scale={width}:{height},setsar=1",
+                         "-vf", $"showinfo,scale={width}:{height},setsar=1",
                          "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"
                      })
                 psi.ArgumentList.Add(arg);
@@ -1007,8 +1179,18 @@ public sealed class PartPlayer : Control
             {
                 if (string.IsNullOrWhiteSpace(e.Data))
                     return;
+                string line = e.Data.Trim();
+                if (line.Contains("Parsed_showinfo", StringComparison.Ordinal) && PtsTime(line) is double pts)
+                {
+                    decoder._times.Add(pts);
+                    return;
+                }
+
+                int tag = Math.Max(line.IndexOf("[error] ", StringComparison.Ordinal), line.IndexOf("[fatal] ", StringComparison.Ordinal));
+                if (tag < 0)
+                    return;
                 lock (decoder._errors)
-                    decoder._errors.Add(e.Data.Trim());
+                    decoder._errors.Add(line[(tag + 8)..]);
             };
             process.BeginErrorReadLine();
             reader.Start();
@@ -1032,7 +1214,9 @@ public sealed class PartPlayer : Control
                         got += read;
                     }
 
-                    Frames.Add(new Frame(pixels, from + n / rate));
+                    // Its own time when FFmpeg told it (it comes on the other pipe), else the frame rate's.
+                    double time = _times.TryTake(out double pts, 1000) ? from + pts : from + n / rate;
+                    Frames.Add(new Frame(pixels, Math.Round(time, 4)));
                 }
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
