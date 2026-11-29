@@ -566,7 +566,7 @@ public sealed partial class VideoEditor : UserControl
         _summary.Text = toCheck > 0 ? Loc.T("{0}; {1} prefilled from the plates, to check.", text, toCheck) : text + ".";
         _summary.ForeColor = summary.ToLabel > 0 || toCheck > 0 ? Color.DarkOrange : Color.ForestGreen;
         _deleteOutside.Enabled = video.CanEdit && summary.Outside > 0;
-        _previousUnlabelled.Enabled = _nextUnlabelled.Enabled = summary.ToLabel > 0 || toCheck > 0;
+        _previousUnlabelled.Enabled = _nextUnlabelled.Enabled = _parts.Count > 1;
         _prefill.Enabled = video.CanEdit && video.Reading is not null;
         _timeline.SetLabels(video.Vehicles, video.EmptyParts);
         _timeline.Invalidate();
@@ -1155,24 +1155,23 @@ public sealed partial class VideoEditor : UserControl
     private void OnPreviousUnlabelledClick(object? sender, EventArgs e) => GoToUnlabelled(-1);
 
     /// <summary>The next (or previous) part without labels, or prefilled and still to check.</summary>
+    /// <summary>
+    /// The part before or after the one shown, labelled or not (every part is visited in order, so
+    /// done ones can be looked at again). The list's colours show which are still to label or check.
+    /// </summary>
     private void GoToUnlabelled(int step)
     {
-        if (_video is not { } video || !CommitCurrent(quiet: false))
+        if (_video is null || _parts.Count == 0 || !CommitCurrent(quiet: false))
             return;
 
-        var groups = Groups();
-        for (int n = 1; n <= groups.Count; n++)
+        int i = _current + step;
+        if (i < 0 || i >= _parts.Count)
         {
-            int i = ((_current + step * n) % groups.Count + groups.Count) % groups.Count;
-            if (!groups[i].IsLabelled || (i != _current && video.IsToCheck(_parts[i])))
-            {
-                Select(i);
-                return;
-            }
+            Status(Loc.T(step < 0 ? "This is the first part." : "This is the last part."));
+            return;
         }
 
-        MessageBox.Show(this, Loc.T(video.ToCheckCount > 0 ? "Every other playing part is labelled and checked." : "Every playing part is labelled."),
-            video.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        Select(i);
     }
 
     // ===================================================================== tidying, ground truth, export

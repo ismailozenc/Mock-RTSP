@@ -118,7 +118,7 @@ Run `MockRtspScanner.exe` and choose the **Video folder** (Browse, a recent fold
 - **The cars read in the selected part**: a picture of the plate, the plate, which way the car moved, the time, how many reads it had and the result: "decided (60 reads agree)", or why no plate was decided (for example "Reads disagree on character 5"), with the best guess and a "?". Hover a car for the whole text. Selecting a car shows its moment in the player.
 - **Readings of the selected car**: every different plate text the OCR gave for it, with how often and its best OCR confidence, so a wrong decision can be corrected.
 - **Add as vehicle** (or a double-click) adds the selected car, with the selected reading as its plate. **Put in the selected vehicle** writes the reading into the vehicle selected above. **Add every car of this part** adds all of them. Cars already in the part's vehicles are greyed out. A car is added with its most likely direction; when nothing tells, the direction is left empty for you to choose.
-- **Next to label** and **Previous to label** go through the parts without labels and the prefilled ones still to check. **Delete labels in gaps** removes labels that ended up in gaps (never streamed). **Export CSV...** writes one line per vehicle: `part,part_start,part_end,time,direction,plate` (a part with no vehicles gets one line with direction `none`). **Ground-truth plates...** edits the video's ground-truth plates for ALPR scoring (see below). **Prefill unlabelled parts** prefills from plates read before.
+- **Next part** and **Previous part** go through the parts one by one, in order, labelled or not, so finished parts can be looked at again (they stop at the first and last part). The list's colours show which are still to label (orange) or to check (blue). **Delete labels in gaps** removes labels that ended up in gaps (never streamed). **Export CSV...** writes one line per vehicle: `part,part_start,part_end,time,direction,plate` (a part with no vehicles gets one line with direction `none`). **Ground-truth plates...** edits the video's ground-truth plates for ALPR scoring (see below). **Prefill unlabelled parts** prefills from plates read before.
 
 Each vehicle is kept with its time, so its labels stay with it when the gaps change: they belong to whichever playing part contains that time.
 
@@ -603,6 +603,9 @@ Newest last. Commit hashes are on `main` (the history of the v2 and v3 branches 
 - A click on the picture pauses and plays, as in other players.
 - **< Frame** / **Frame >**: each picture now has its own time from FFmpeg (showinfo) instead of one counted from the seek point, so steps and times are exact. Before, stepping back from a picture shown at its frame's exact time often stayed on the same frame or skipped one, and the time shown was off. The last 20 frames are kept for stepping back.
 - Checked under Mono WinForms with real FFmpeg on a 29.97 fps video with B-frames, following the true frame shown (by its pixels): the player before moved wrongly on 26 of 40 steps (staying, or skipping a frame back) and showed wrong times; now all 40 steps move exactly one frame, each with its frame's own time. Click, click again, double-click and drag on the picture behave as above. The button colours cannot be checked under Mono (it draws its own buttons): look at them on Windows.
+
+**2026-11-29: Previous / Next part visit every part**
+- They were "to label" buttons that skipped finished parts and jumped to the next unlabelled or to-check one; now they step through every part in order (renamed **< Previous part** / **Next part >**).
 
 ## Where we left off
 

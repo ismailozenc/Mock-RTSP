@@ -405,7 +405,7 @@ internal sealed class ScanVideo : IDisposable
 
         string done = parts == 0
             ? Loc.T("No part without labels could be prefilled.")
-            : Loc.T("Prefilled {0} part(s) with {1} vehicle(s) (most likely plate and direction): check them with Next to label.", parts, vehicles);
+            : Loc.T("Prefilled {0} part(s) with {1} vehicle(s) (most likely plate and direction): check them (blue in the list).", parts, vehicles);
         return unknown == 0 ? done : done + " " + Loc.T("{0} part(s) left to label: nothing tells a car's direction there.", unknown);
     }
 

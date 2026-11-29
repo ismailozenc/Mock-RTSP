@@ -441,9 +441,9 @@ public sealed partial class VideoEditor
 
         // ================= Moving between parts =================
         _previousUnlabelled.AutoSize = true;
-        _previousUnlabelled.Text = "< Previous to label";
+        _previousUnlabelled.Text = "< Previous part";
         _nextUnlabelled.AutoSize = true;
-        _nextUnlabelled.Text = "Next to label >";
+        _nextUnlabelled.Text = "Next part >";
         _deleteOutside.AutoSize = true;
         _deleteOutside.Margin = new Padding(18, 3, 3, 3);
         _deleteOutside.Text = "Delete labels in gaps";
