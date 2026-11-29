@@ -431,7 +431,8 @@ internal sealed class ScanVideo : IDisposable
             return Loc.T("part {0}: nothing tells a car's direction, left to label", part.Number);
 
         foreach (var car in cars)
-            _vehicles.Add(new VehicleMark(Math.Round(car.Time, 3), car.MostLikelyDirection!.Value, car.Plate));
+            _vehicles.Add(new VehicleMark(Math.Round(car.Time, 3), car.MostLikelyDirection!.Value, car.Plate,
+                Math.Max(part.Start, Math.Min(car.Start, car.Time)), Math.Min(part.End, Math.Max(car.End, car.Time))));
         _vehicles = VehicleLabels.Normalize(_vehicles, Duration);
         _toCheck.Add(Math.Round(part.Middle, 3));
         added = cars.Count;

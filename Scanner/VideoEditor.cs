@@ -578,6 +578,8 @@ public sealed partial class VideoEditor : UserControl
         _player.Stop();
         _table.Rows.Clear();
         _table.Enabled = _addVehicle.Enabled = _removeVehicle.Enabled = _noVehicles.Enabled = false;
+        _appearHere.Enabled = _disappearHere.Enabled = false;
+        _player.SetLanes(Array.Empty<PlateLane>(), -1);
         _joinNext.Enabled = _split.Enabled = false;
     }
 
@@ -667,7 +669,7 @@ public sealed partial class VideoEditor : UserControl
         _current = index;
         var part = _parts[index];
         LoadTable();
-        _table.Enabled = _addVehicle.Enabled = _removeVehicle.Enabled = video.CanEdit;
+        _table.Enabled = _addVehicle.Enabled = _removeVehicle.Enabled = _appearHere.Enabled = _disappearHere.Enabled = video.CanEdit;
         SelectInList(index);
         _player.PlayPart(part.Start, part.End, at);
         ShowCars();
@@ -694,7 +696,7 @@ public sealed partial class VideoEditor : UserControl
             _table.EndEdit();
             _table.Rows.Clear();
             foreach (var v in group.Vehicles)
-                _table.Rows.Add(PlateMarks.FormatTime(v.Time), Shown(v.Direction), v.Plate);
+                _table.Rows.Add(PlateMarks.FormatTime(v.Time), Shown(v.Direction), v.Plate, Moment(v.Appear), Moment(v.Disappear));
 
             _noVehicles.Checked = group.Vehicles.Count == 0 && group.MarkedEmpty;
             _noVehicles.Enabled = video.CanEdit && group.Vehicles.Count == 0;
@@ -706,7 +708,11 @@ public sealed partial class VideoEditor : UserControl
         {
             _loading = false;
         }
+
+        SyncLanes();
     }
+
+    private static string Moment(double? seconds) => seconds is double s ? PlateMarks.FormatTimePrecise(s) : string.Empty;
 
     private void ShowPartTitle()
     {
@@ -786,7 +792,23 @@ public sealed partial class VideoEditor : UserControl
                 return false;
             }
 
-            rows.Add(new VehicleMark(time, direction, Cell(2)));
+            // When the plate appears and disappears: optional, inside the part.
+            var moments = new double?[2];
+            for (int k = 0; k < 2; k++)
+            {
+                string text = Cell(3 + k);
+                if (text.Length == 0)
+                    continue;
+                if (!PlateMarks.TryParseTime(text, out double moment) || moment < part.Start - 0.0015 || moment > part.End + 0.0015)
+                {
+                    problem = Loc.T("Row {0}: '{1}' is not a time in part {2} ({3} to {4}).", number, text, part.Number,
+                        PlateMarks.FormatTime(part.Start), PlateMarks.FormatTime(part.End));
+                    return false;
+                }
+                moments[k] = Math.Max(part.Start, Math.Min(part.End, moment));
+            }
+
+            rows.Add(new VehicleMark(time, direction, Cell(2), moments[0], moments[1]));
         }
 
         rows = VehicleLabels.Normalize(rows, video.Duration);
@@ -813,7 +835,148 @@ public sealed partial class VideoEditor : UserControl
         }
 
         video.SetPartLabels(_parts[_current], rows, rows.Count == 0 && _noVehicles.Checked);
+        SortTable();
+        SyncLanes();
         return true;
+    }
+
+    // ===================================================================== order, and the plate lanes
+
+    /// <summary>
+    /// Keeps the rows in time order (as they are saved): after an add or a changed time the table is
+    /// reloaded sorted, with the same vehicle still selected.
+    /// </summary>
+    private void SortTable()
+    {
+        if (_table.IsCurrentCellInEditMode || !TryReadTable(out var sorted, out _))
+            return;
+
+        var shown = _table.Rows.Cast<DataGridViewRow>().Where(r => !r.IsNewRow).Select(RowVehicle).ToList();
+        if (shown.SequenceEqual(sorted))
+            return;
+
+        var current = _table.CurrentRow is { IsNewRow: false } row ? RowVehicle(row) : null;
+        int column = _table.CurrentCell?.ColumnIndex ?? 0;
+        LoadTable();
+        if (current is not null && RowOf(current) is int index)
+            _table.CurrentCell = _table.Rows[index].Cells[column];
+    }
+
+    /// <summary>One row as a vehicle (as the table would save it), or null when it cannot be read.</summary>
+    private VehicleMark? RowVehicle(DataGridViewRow row)
+    {
+        string Cell(int i) => row.Cells[i].Value?.ToString()?.Trim() ?? string.Empty;
+        if (!PlateMarks.TryParseTime(Cell(0), out double time) || !VehicleLabels.TryParseDirection(Loc.English(Cell(1)), out var direction))
+            return null;
+        double? Optional(int i) => PlateMarks.TryParseTime(Cell(i), out double t) ? t : null;
+        return VehicleLabels.Normalize(new[] { new VehicleMark(time, direction, Cell(2), Optional(3), Optional(4)) }, _video?.Duration ?? 0)[0];
+    }
+
+    /// <summary>The row of a vehicle (same time and plate), or null.</summary>
+    private int? RowOf(VehicleMark vehicle)
+    {
+        foreach (DataGridViewRow row in _table.Rows)
+        {
+            // Times are written to a tenth of a second in the table, so they are compared as written.
+            if (!row.IsNewRow && RowVehicle(row) is { } v && PlateMarks.FormatTime(v.Time) == PlateMarks.FormatTime(vehicle.Time) && v.Plate == vehicle.Plate.Trim())
+                return row.Index;
+        }
+        return null;
+    }
+
+    /// <summary>The player's plate lanes: one per row, in the table's order, the current row selected.</summary>
+    private void SyncLanes()
+    {
+        if (_current < 0 || _current >= _parts.Count)
+        {
+            _player.SetLanes(Array.Empty<PlateLane>(), -1);
+            return;
+        }
+
+        var part = _parts[_current];
+        var lanes = new List<PlateLane>();
+        foreach (DataGridViewRow row in _table.Rows)
+        {
+            if (row.IsNewRow)
+                continue;
+            string Cell(int i) => row.Cells[i].Value?.ToString()?.Trim() ?? string.Empty;
+            double time = PlateMarks.TryParseTime(Cell(0), out double t) ? t : part.Middle;
+            bool coming = !VehicleLabels.TryParseDirection(Loc.English(Cell(1)), out var direction) || direction == VehicleDirection.Coming;
+            double? appear = PlateMarks.TryParseTime(Cell(3), out double a) ? a : null;
+            double? disappear = PlateMarks.TryParseTime(Cell(4), out double d) ? d : null;
+            string label = Cell(2).Length > 0 ? Cell(2) : Cell(1).Length > 0 ? Cell(1) : Loc.T("(no plate)");
+            lanes.Add(new PlateLane(label, time, appear, disappear, coming));
+        }
+
+        int selected = _table.CurrentRow is { IsNewRow: false } current ? current.Index : -1;
+        _player.SetLanes(lanes, selected);
+    }
+
+    private void OnTableSelectionChanged(object? sender, EventArgs e)
+    {
+        if (!_loading)
+            SyncLanes();
+    }
+
+    /// <summary>A lane clicked in the player: its row is selected here.</summary>
+    private void OnLaneSelected(object? sender, int index)
+    {
+        if (index < 0 || index >= _table.Rows.Count || _table.Rows[index].IsNewRow)
+            return;
+        _table.EndEdit();
+        _table.CurrentCell = _table.Rows[index].Cells[_table.CurrentCell?.ColumnIndex ?? 0];
+    }
+
+    /// <summary>A lane's markers dragged: the plate's appear and disappear moments go into its row and are saved.</summary>
+    private void OnLaneMoved(object? sender, LaneMovedEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= _table.Rows.Count || _video is not { CanEdit: true })
+            return;
+
+        _table.EndEdit();
+        var row = _table.Rows[e.Index];
+        row.Cells[3].Value = PlateMarks.FormatTimePrecise(e.Appear);
+        row.Cells[4].Value = PlateMarks.FormatTimePrecise(e.Disappear);
+        _table.CurrentCell = row.Cells[_table.CurrentCell?.ColumnIndex ?? 0];
+        CommitCurrent(quiet: true);
+    }
+
+    private void OnAppearHereClick(object? sender, EventArgs e) => MarkHere(appear: true);
+
+    private void OnDisappearHereClick(object? sender, EventArgs e) => MarkHere(appear: false);
+
+    /// <summary>
+    /// The selected vehicle's plate appears (or disappears) at the picture the player shows: step to
+    /// the exact frame with &lt; Frame / Frame &gt;, then press. The other moment is kept unless it
+    /// would come out on the wrong side (then it is moved to the same moment).
+    /// </summary>
+    private void MarkHere(bool appear)
+    {
+        if (_video is not { CanEdit: true } video || _current < 0 || _current >= _parts.Count)
+            return;
+
+        if (_table.CurrentRow is not { IsNewRow: false } row)
+        {
+            Status(Loc.T("Select a vehicle in the table first (or click its lane under the player)."));
+            return;
+        }
+
+        var part = _parts[_current];
+        if (_player.Position is not double now || now < part.Start - 0.0015 || now > part.End + 0.0015)
+        {
+            Status(Loc.T("The player shows no moment of this part."));
+            return;
+        }
+
+        _table.EndEdit();
+        string Cell(int i) => row.Cells[i].Value?.ToString()?.Trim() ?? string.Empty;
+        int mine = appear ? 3 : 4, other = appear ? 4 : 3;
+        row.Cells[mine].Value = PlateMarks.FormatTimePrecise(now);
+        if (PlateMarks.TryParseTime(Cell(other), out double o) && (appear ? o < now : o > now))
+            row.Cells[other].Value = PlateMarks.FormatTimePrecise(now);
+        CommitCurrent(quiet: true);
+        Status(Loc.T(appear ? "The plate of {0} appears at {1}." : "The plate of {0} disappears at {1}.",
+            Cell(2).Length > 0 ? Cell(2) : Loc.T("the vehicle"), PlateMarks.FormatTimePrecise(now)));
     }
 
     private void OnCellEndEdit(object? sender, DataGridViewCellEventArgs e)
@@ -858,6 +1021,7 @@ public sealed partial class VideoEditor : UserControl
         int index = _table.Rows.Add(PlateMarks.FormatTime(time), Shown(VehicleDirection.Coming), string.Empty);
         _noVehicles.Checked = false;
         CommitCurrent(quiet: true);
+        index = RowOf(new VehicleMark(Math.Round(time, 3), VehicleDirection.Coming, string.Empty)) ?? Math.Min(index, _table.Rows.Count - 1);
         _table.CurrentCell = _table.Rows[index].Cells[2];
         _table.BeginEdit(true);
     }
@@ -1102,7 +1266,10 @@ public sealed partial class VideoEditor : UserControl
             _ => null
         };
 
-        int index = _table.Rows.Add(PlateMarks.FormatTime(car.Time), direction, plate);
+        // When its plate was read first and last: where the plate's markers start (drag them to the exact moments).
+        var part = _parts[_current];
+        double appear = Math.Max(part.Start, Math.Min(car.Start, car.Time)), disappear = Math.Min(part.End, Math.Max(car.End, car.Time));
+        int index = _table.Rows.Add(PlateMarks.FormatTime(car.Time), direction, plate, PlateMarks.FormatTimePrecise(appear), PlateMarks.FormatTimePrecise(disappear));
         _noVehicles.Checked = false;
         MarkUsed(car);
         return index;
@@ -1114,7 +1281,10 @@ public sealed partial class VideoEditor : UserControl
         if (row < 0)
             return;
 
+        var added = RowVehicle(_table.Rows[row]);
         CommitCurrent(quiet: true);
+        if (added is not null && RowOf(added) is int sorted)
+            row = sorted;
         var missing = _table.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => string.IsNullOrEmpty(r.Cells[1].Value as string));
         if (missing is not null)
         {

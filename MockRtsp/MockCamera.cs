@@ -17,8 +17,24 @@ public sealed record PlaylistItem(string File, VideoInfo Info)
 /// </summary>
 public sealed record PlateStreamedEventArgs(DateTime Utc, PlaylistItem Video, PlateMark Plate, VideoFormat Format);
 
-/// <summary>A labelled vehicle's moment went out on the stream (its frame was just written to the encoder).</summary>
-public sealed record VehicleStreamedEventArgs(DateTime Utc, PlaylistItem Video, PlayingPart Part, VehicleMark Vehicle);
+/// <summary>Which moment of a labelled vehicle: its time, or when its plate appears or disappears.</summary>
+public enum VehicleMoment { Seen, Appear, Disappear }
+
+/// <summary>
+/// A labelled vehicle's moment went out on the stream (its frame was just written to the encoder):
+/// its time (Seen), or the moment its plate appears or disappears when those are marked.
+/// </summary>
+public sealed record VehicleStreamedEventArgs(DateTime Utc, PlaylistItem Video, PlayingPart Part, VehicleMark Vehicle,
+    VehicleMoment Moment = VehicleMoment.Seen)
+{
+    /// <summary>Where in the video this moment is.</summary>
+    public double MomentTime => Moment switch
+    {
+        VehicleMoment.Appear => Vehicle.Appear ?? Vehicle.Time,
+        VehicleMoment.Disappear => Vehicle.Disappear ?? Vehicle.Time,
+        _ => Vehicle.Time
+    };
+}
 
 /// <summary>
 /// The stream entered a playing part (a new pass: played into it, or a jump, a seek or a loop landed
@@ -1097,10 +1113,20 @@ public sealed class MockCamera : IDisposable
             _partHit = new PartStreamedEventArgs(default, entry.Item, part, Math.Round(at.Seconds, 3), group.Vehicles, group.MarkedEmpty);
         }
 
+        // Each vehicle's moments in time order: its plate appearing, its time, its plate disappearing.
         foreach (var vehicle in entry.Vehicles)
         {
-            if (vehicle.Time > from && vehicle.Time <= at.Seconds && part.Contains(vehicle.Time, entry.Duration))
-                _vehicleHits.Add(new VehicleStreamedEventArgs(default, entry.Item, part, vehicle));
+            foreach (var (moment, time) in new[]
+                     {
+                         (VehicleMoment.Appear, vehicle.Appear),
+                         (VehicleMoment.Seen, (double?)vehicle.Time),
+                         (VehicleMoment.Disappear, vehicle.Disappear)
+                     }.Where(m => m.Item2 is not null).OrderBy(m => m.Item2))
+            {
+                double t = time!.Value;
+                if (t > from && t <= at.Seconds && part.Contains(t, entry.Duration))
+                    _vehicleHits.Add(new VehicleStreamedEventArgs(default, entry.Item, part, vehicle, moment));
+            }
         }
     }
 

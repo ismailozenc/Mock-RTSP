@@ -48,6 +48,10 @@ public sealed partial class VideoEditor
     private DataGridViewTextBoxColumn _colTime = null!;
     private DataGridViewComboBoxColumn _colDirection = null!;
     private DataGridViewTextBoxColumn _colPlate = null!;
+    private DataGridViewTextBoxColumn _colAppear = null!;
+    private DataGridViewTextBoxColumn _colDisappear = null!;
+    private Button _appearHere = null!;
+    private Button _disappearHere = null!;
     private FlowLayoutPanel _partTools = null!;
     private Button _addVehicle = null!;
     private Button _removeVehicle = null!;
@@ -126,6 +130,10 @@ public sealed partial class VideoEditor
         _colTime = new DataGridViewTextBoxColumn();
         _colDirection = new DataGridViewComboBoxColumn();
         _colPlate = new DataGridViewTextBoxColumn();
+        _colAppear = new DataGridViewTextBoxColumn();
+        _colDisappear = new DataGridViewTextBoxColumn();
+        _appearHere = new Button();
+        _disappearHere = new Button();
         _partTools = new FlowLayoutPanel();
         _joinNext = new Button();
         _split = new Button();
@@ -319,13 +327,17 @@ public sealed partial class VideoEditor
         _colDirection.Width = 90;
         _colPlate.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
         _colPlate.HeaderText = "Plate (optional)";
+        _colAppear.HeaderText = "Appears";
+        _colAppear.Width = 72;
+        _colDisappear.HeaderText = "Disappears";
+        _colDisappear.Width = 78;
 
         _table.AllowUserToAddRows = false;
         _table.AllowUserToDeleteRows = true;
         _table.AllowUserToResizeRows = false;
         _table.BackgroundColor = SystemColors.Window;
         _table.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-        _table.Columns.AddRange(new DataGridViewColumn[] { _colTime, _colDirection, _colPlate });
+        _table.Columns.AddRange(new DataGridViewColumn[] { _colTime, _colDirection, _colPlate, _colAppear, _colDisappear });
         _table.Dock = DockStyle.Fill;
         _table.Margin = new Padding(0);
         _table.RowHeadersWidth = 30;
@@ -335,6 +347,11 @@ public sealed partial class VideoEditor
         _addVehicle.Text = "Add vehicle at the player's time";
         _removeVehicle.AutoSize = true;
         _removeVehicle.Text = "Remove";
+        _appearHere.AutoSize = true;
+        _appearHere.Margin = new Padding(10, 3, 3, 3);
+        _appearHere.Text = "Appears here";
+        _disappearHere.AutoSize = true;
+        _disappearHere.Text = "Disappears here";
         _noVehicles.AutoSize = true;
         _noVehicles.Margin = new Padding(10, 7, 3, 3);
         _noVehicles.Text = "No vehicles in this part";
@@ -351,6 +368,8 @@ public sealed partial class VideoEditor
         _partTools.WrapContents = true;
         _partTools.Controls.Add(_addVehicle);
         _partTools.Controls.Add(_removeVehicle);
+        _partTools.Controls.Add(_appearHere);
+        _partTools.Controls.Add(_disappearHere);
         _partTools.Controls.Add(_noVehicles);
         _partTools.Controls.Add(_joinNext);
         _partTools.Controls.Add(_split);
@@ -511,6 +530,11 @@ public sealed partial class VideoEditor
         _table.CellDoubleClick += new DataGridViewCellEventHandler(OnCellDoubleClick);
         _addVehicle.Click += new EventHandler(OnAddVehicleClick);
         _removeVehicle.Click += new EventHandler(OnRemoveVehicleClick);
+        _appearHere.Click += new EventHandler(OnAppearHereClick);
+        _disappearHere.Click += new EventHandler(OnDisappearHereClick);
+        _table.SelectionChanged += new EventHandler(OnTableSelectionChanged);
+        _player.LaneSelected += new EventHandler<int>(OnLaneSelected);
+        _player.LaneMoved += new EventHandler<LaneMovedEventArgs>(OnLaneMoved);
         _previousUnlabelled.Click += new EventHandler(OnPreviousUnlabelledClick);
         _nextUnlabelled.Click += new EventHandler(OnNextUnlabelledClick);
         _deleteOutside.Click += new EventHandler(OnDeleteOutsideClick);

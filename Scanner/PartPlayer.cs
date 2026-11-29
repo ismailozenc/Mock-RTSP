@@ -20,11 +20,22 @@ namespace MockRtsp;
 /// Each picture's time is the video's own (FFmpeg's showinfo), so a step lands on the next or
 /// previous frame exactly; the last frames shown are kept, so stepping back is instant.
 ///   Keys (click the picture first): Space play/pause, Left/Right one frame back/forward
+///   Plate lanes (under the bar, one per vehicle of the part): drag a marker to set when the plate
+///   appears or disappears (the player shows that moment while dragging); click a lane to select it
 /// It also shows where plates are read (<see cref="Area"/>) and lets it be drawn, as on a camera in
 /// Birel Plaka: R edits the detection area, P the road perspective (see <see cref="SetEditing"/>).
 /// </summary>
 /// <summary>What the player's mouse edits: nothing (play, zoom), the detection area or the road perspective.</summary>
 public enum AreaEdit { None, Detection, Perspective }
+
+/// <summary>
+/// One plate's lane under the player: its label, its time, and when it appears and disappears
+/// (null: not marked yet). Coming vehicles are drawn green, going ones orange.
+/// </summary>
+public sealed record PlateLane(string Label, double Time, double? Appear, double? Disappear, bool Coming);
+
+/// <summary>A lane's markers were moved: the plate's new appear and disappear moments.</summary>
+public sealed record LaneMovedEventArgs(int Index, double Appear, double Disappear);
 
 public sealed class PartPlayer : Control
 {
@@ -32,6 +43,9 @@ public sealed class PartPlayer : Control
     private const int MaxDecodeWidth = 1600;    // enough to read plates; keeps the pipe and drawing light
     private const int ProgressHeight = 14;
     private const int HistoryFrames = 20;      // pictures kept for stepping back without decoding again
+    private const int LaneHeight = 18;
+    private const int MaxLanesShown = 8;       // more lanes get thinner, so the picture keeps its room
+    private const int MarkerGrab = 6;          // pixels either side of a marker that grab it
 
     private readonly FlowLayoutPanel _bar = new();
     private readonly Button _playPause = new();
@@ -64,6 +78,15 @@ public sealed class PartPlayer : Control
     private Point? _panFrom;
     private bool _seekDragging;
     private Point? _clickFrom;                  // left button down on the picture: a click if it does not move
+
+    // Plate lanes: the selected part's vehicles with their appear / disappear markers.
+    private List<PlateLane> _lanes = new();
+    private int _selectedLane = -1;
+    private int _dragLane = -1;                 // the lane whose marker is being dragged
+    private bool _dragAppear;                   // dragging its appear marker (else disappear)
+    private double _dragAppearAt, _dragDisappearAt;
+    private DateTime _lastDragShown = DateTime.MinValue;
+    private bool _markerCursor;                 // the resize cursor is shown over a marker
     private bool _clickToggled;                 // the last click paused or played (a double-click undoes it)
 
     // The pictures shown last, oldest first; the decoder carries on after the last one. While
@@ -94,6 +117,30 @@ public sealed class PartPlayer : Control
 
     /// <summary>Raised when the picture shown changes (another moment of the video).</summary>
     public event EventHandler? PositionChanged;
+
+    /// <summary>Raised when a plate lane is clicked, with its index.</summary>
+    public event EventHandler<int>? LaneSelected;
+
+    /// <summary>Raised when a lane's marker is let go after a drag.</summary>
+    public event EventHandler<LaneMovedEventArgs>? LaneMoved;
+
+    /// <summary>The plate lanes to show (the part's vehicles, in the table's order) and the selected one (-1: none).</summary>
+    public void SetLanes(IReadOnlyList<PlateLane> lanes, int selected)
+    {
+        if (_dragLane >= 0)
+            return;                                 // not while a marker is held
+        bool resize = lanes.Count != _lanes.Count;
+        _lanes = lanes.ToList();
+        _selectedLane = selected;
+        if (resize)
+            Invalidate();
+        else
+            Invalidate(LanesArea);
+    }
+
+    /// <summary>Where an unmarked plate's markers start: a second either side of its time, inside the part.</summary>
+    private (double Appear, double Disappear) SpanOf(PlateLane lane) =>
+        (lane.Appear ?? Math.Max(_start, lane.Time - 1), lane.Disappear ?? Math.Min(_end, lane.Time + 1));
 
     public PartPlayer()
     {
@@ -448,6 +495,8 @@ public sealed class PartPlayer : Control
         _time.Text = Loc.T("{0}   (part {1} to {2})", PlateMarks.FormatTime(frame.Time), PlateMarks.FormatTime(_start), PlateMarks.FormatTime(_end));
         Invalidate(VideoArea);
         Invalidate(ProgressArea);
+        if (_lanes.Count > 0)
+            Invalidate(LanesArea);
         PositionChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -466,9 +515,44 @@ public sealed class PartPlayer : Control
 
     // ===================================================================== drawing
 
-    private Rectangle VideoArea => new(0, 0, ClientSize.Width, Math.Max(1, ClientSize.Height - _bar.Height - ProgressHeight));
+    private Rectangle VideoArea => new(0, 0, ClientSize.Width, Math.Max(1, ClientSize.Height - _bar.Height - ProgressHeight - LanesHeight));
 
     private Rectangle ProgressArea => new(0, VideoArea.Bottom, ClientSize.Width, ProgressHeight);
+
+    /// <summary>One lane per plate under the bar (thinner when there are many).</summary>
+    private int LaneRowHeight => _lanes.Count <= MaxLanesShown ? LaneHeight : Math.Max(8, LaneHeight * MaxLanesShown / _lanes.Count);
+
+    private int LanesHeight => _lanes.Count == 0 ? 0 : _lanes.Count * LaneRowHeight + 2;
+
+    private Rectangle LanesArea => new(0, ProgressArea.Bottom, ClientSize.Width, LanesHeight);
+
+    /// <summary>The x of a time on the bar and the lanes (they share the bar's track).</summary>
+    private int XOfTime(double t)
+    {
+        var track = Rectangle.Inflate(ProgressArea, -6, -4);
+        return track.Left + (int)Math.Round((t - _start) / Math.Max(1e-6, _end - _start) * track.Width);
+    }
+
+    private Rectangle LaneRect(int index) =>
+        new(0, LanesArea.Top + 1 + index * LaneRowHeight, ClientSize.Width, LaneRowHeight);
+
+    private int LaneAt(int y)
+    {
+        if (_lanes.Count == 0 || !LanesArea.Contains(new Point(1, y)))
+            return -1;
+        int i = (y - LanesArea.Top - 1) / LaneRowHeight;
+        return i >= 0 && i < _lanes.Count ? i : -1;
+    }
+
+    /// <summary>The marker under x in a lane: (true, appear) / (false, disappear), or null.</summary>
+    private bool? MarkerAt(int lane, int x)
+    {
+        var (appear, disappear) = SpanOf(_lanes[lane]);
+        int da = Math.Abs(XOfTime(appear) - x), dd = Math.Abs(XOfTime(disappear) - x);
+        if (Math.Min(da, dd) > MarkerGrab)
+            return null;
+        return da < dd || (da == dd && x <= XOfTime(appear));
+    }
 
     /// <summary>Where the whole picture goes, letterboxed in the video area.</summary>
     private RectangleF FitRect()
@@ -524,6 +608,7 @@ public sealed class PartPlayer : Control
             }
 
             DrawProgress(g);
+            DrawLanes(g);
         }
         catch (Exception ex)
         {
@@ -553,6 +638,82 @@ public sealed class PartPlayer : Control
         }
     }
 
+    /// <summary>
+    /// One lane per plate: a bar from when it appears to when it disappears, with a marker at each
+    /// end to drag, a tick at its time and its plate. An unmarked plate's bar is dashed ("drag to
+    /// mark"). The selected lane is outlined; the playhead runs through all of them.
+    /// </summary>
+    private void DrawLanes(Graphics g)
+    {
+        if (_lanes.Count == 0 || _end <= _start)
+            return;
+
+        var area = LanesArea;
+        using (var back = new SolidBrush(Color.FromArgb(24, 24, 28)))
+            g.FillRectangle(back, area);
+        using var small = new Font(Font.FontFamily, Math.Max(6.5f, Math.Min(Font.Size - 1f, LaneRowHeight * 0.5f)));
+
+        for (int i = 0; i < _lanes.Count; i++)
+        {
+            var lane = _lanes[i];
+            var row = LaneRect(i);
+            bool held = i == _dragLane;
+            var (appear, disappear) = held ? (_dragAppearAt, _dragDisappearAt) : SpanOf(lane);
+            bool marked = held || (lane.Appear is not null && lane.Disappear is not null);
+
+            if (i % 2 == 1)
+            {
+                using var stripe = new SolidBrush(Color.FromArgb(30, 30, 35));
+                g.FillRectangle(stripe, row);
+            }
+
+            int x1 = XOfTime(appear), x2 = Math.Max(XOfTime(disappear), x1 + 1);
+            var bar = new Rectangle(x1, row.Top + 2, x2 - x1, Math.Max(3, row.Height - 4));
+            var color = lane.Coming ? Color.FromArgb(70, 170, 90) : Color.FromArgb(225, 140, 50);
+
+            if (marked)
+            {
+                using var fill = new SolidBrush(Color.FromArgb(150, color));
+                g.FillRectangle(fill, bar);
+            }
+            else
+            {
+                using var dashed = new Pen(Color.FromArgb(170, color)) { DashStyle = DashStyle.Dash };
+                g.DrawRectangle(dashed, bar);
+            }
+
+            // Its time: a small white tick.
+            int xt = XOfTime(lane.Time);
+            using (var tick = new Pen(Color.FromArgb(220, 255, 255, 255)))
+                g.DrawLine(tick, xt, row.Top + 1, xt, row.Bottom - 2);
+
+            // The markers to drag.
+            using (var grip = new SolidBrush(marked ? Color.White : Color.FromArgb(150, 200, 200, 200)))
+            {
+                g.FillRectangle(grip, x1 - 2, row.Top + 1, 4, row.Height - 2);
+                g.FillRectangle(grip, x2 - 2, row.Top + 1, 4, row.Height - 2);
+            }
+
+            string text = lane.Label + (marked ? string.Empty : Loc.T("  (drag to mark)"));
+            var size = TextRenderer.MeasureText(text, small);
+            int tx = x2 + 6 + size.Width < row.Right ? x2 + 6 : Math.Max(2, x1 - 6 - size.Width);
+            TextRenderer.DrawText(g, text, small, new Point(tx, row.Top + (row.Height - size.Height) / 2), Color.Gainsboro);
+
+            if (i == _selectedLane)
+            {
+                using var outline = new Pen(Color.Gold);
+                g.DrawRectangle(outline, row.Left + 1, row.Top, row.Width - 3, row.Height - 1);
+            }
+        }
+
+        if (_pictureTime is double t)
+        {
+            int x = XOfTime(t);
+            using var pen = new Pen(Color.FromArgb(200, 235, 64, 52), 1);
+            g.DrawLine(pen, x, area.Top, x, area.Bottom);
+        }
+    }
+
     // ===================================================================== mouse and keys
 
     private double TimeAtProgress(int x)
@@ -574,6 +735,27 @@ public sealed class PartPlayer : Control
         if (e.Button != MouseButtons.Left)
             return;
 
+        // A plate lane: grab a marker, or select the lane (and show that moment).
+        if (LaneAt(e.Y) is int lane and >= 0 && _end > _start)
+        {
+            if (MarkerAt(lane, e.X) is bool appear)
+            {
+                _dragLane = lane;
+                _dragAppear = appear;
+                (_dragAppearAt, _dragDisappearAt) = SpanOf(_lanes[lane]);
+                Capture = true;
+            }
+            else
+            {
+                ShowMoment(TimeAtProgress(e.X));
+            }
+
+            _selectedLane = lane;
+            LaneSelected?.Invoke(this, lane);
+            Invalidate(LanesArea);
+            return;
+        }
+
         if (ProgressArea.Contains(e.Location) && _file is not null)
         {
             _seekDragging = true;
@@ -594,6 +776,19 @@ public sealed class PartPlayer : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+
+        if (_dragLane >= 0)
+        {
+            MoveMarker(TimeAtProgress(e.X), show: DateTime.UtcNow - _lastDragShown > TimeSpan.FromMilliseconds(150));
+            return;
+        }
+
+        bool onMarker = _lanes.Count > 0 && LaneAt(e.Y) is int hover and >= 0 && MarkerAt(hover, e.X) is not null;
+        if (onMarker != _markerCursor)
+        {
+            _markerCursor = onMarker;
+            Cursor = onMarker ? Cursors.SizeWE : Cursors.Default;
+        }
 
         if (_editing != AreaEdit.None && !_seekDragging)
         {
@@ -618,6 +813,19 @@ public sealed class PartPlayer : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+
+        if (_dragLane >= 0)
+        {
+            int lane = _dragLane;
+            MoveMarker(TimeAtProgress(e.X), show: true);
+            _dragLane = -1;
+            Capture = false;
+            var moved = _lanes[lane] with { Appear = _dragAppearAt, Disappear = _dragDisappearAt };
+            _lanes[lane] = moved;
+            Invalidate(LanesArea);
+            LaneMoved?.Invoke(this, new LaneMovedEventArgs(lane, _dragAppearAt, _dragDisappearAt));
+            return;
+        }
 
         if (_grip != Grip.None || _corner >= 0)
         {
@@ -687,6 +895,23 @@ public sealed class PartPlayer : Control
         if (_zoom <= 1.01)
             ResetZoom();
         Invalidate(VideoArea);
+    }
+
+    /// <summary>Moves the held marker (never past the other one, never out of the part); shows that moment now and then.</summary>
+    private void MoveMarker(double seconds, bool show)
+    {
+        seconds = Math.Round(Clamp(seconds, _start, _end), 3);
+        if (_dragAppear)
+            _dragAppearAt = Math.Min(seconds, _dragDisappearAt);
+        else
+            _dragDisappearAt = Math.Max(seconds, _dragAppearAt);
+
+        Invalidate(LanesArea);
+        if (show)
+        {
+            _lastDragShown = DateTime.UtcNow;
+            ShowMoment(_dragAppear ? _dragAppearAt : _dragDisappearAt);
+        }
     }
 
     private void ResetZoom()

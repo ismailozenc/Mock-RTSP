@@ -58,7 +58,8 @@ public sealed record PartJoin(IReadOnlyList<SkipRange> Gaps, IReadOnlyList<doubl
 ///   motion          how much moves, 5 times a second, from the motion scan  (scanner)
 ///   motionSettings  the settings the gaps were picked with                  (scanner)
 ///   plates          ground truth: the licence plates visible, and when      (scanner)
-///   vehicles        ground truth: the vehicles in the playing parts         (scanner)
+///   vehicles        ground truth: the vehicles in the playing parts, with when (scanner)
+///                   each plate appears and disappears
 ///   emptyParts      moments in playing parts checked as having no vehicles  (scanner)
 ///   joins           parts joined into one, to split again (PartJoin)       (scanner)
 ///   detectionArea, roadPerspective  where plates are read (ReadArea)        (scanner)
@@ -133,7 +134,9 @@ public static class VideoSidecar
             {
                 Time = Math.Round(v.Time, 3),
                 Direction = v.DirectionText,
-                Plate = v.Plate.Length == 0 ? null : v.Plate
+                Plate = v.Plate.Length == 0 ? null : v.Plate,
+                Appear = v.Appear is double a ? Math.Round(a, 3) : null,
+                Disappear = v.Disappear is double d ? Math.Round(d, 3) : null
             }).ToList();
             file.EmptyParts = data.EmptyParts.Count == 0 ? null : data.EmptyParts.Select(t => Math.Round(t, 3)).ToList();
             file.Joins = data.Joins.Count == 0 ? null : data.Joins.Select(j => new JoinEntry
@@ -258,7 +261,7 @@ public static class VideoSidecar
         {
             if (!VehicleLabels.TryParseDirection(v.Direction, out var direction))
                 throw new FormatException($"'{v.Direction}' is not a direction (coming or going)");
-            vehicles.Add(new VehicleMark(v.Time, direction, v.Plate ?? string.Empty));
+            vehicles.Add(new VehicleMark(v.Time, direction, v.Plate ?? string.Empty, v.Appear, v.Disappear));
         }
 
         return new SavedVideo(SkipRanges.Normalize(ranges, durationSeconds), motion, motionSettings, file.Settings?.ToSettings(),
@@ -352,12 +355,17 @@ public static class VideoSidecar
         public MotionSettings ToSettings() => new(ThresholdPercent, MinStillSeconds, PaddingSeconds);
     }
 
-    /// <summary>A ground-truth vehicle: when, "coming" or "going", and its plate (left out when not given).</summary>
+    /// <summary>
+    /// A ground-truth vehicle: when, "coming" or "going", its plate, and when the plate appears and
+    /// disappears (each left out when not given).
+    /// </summary>
     private sealed class VehicleEntry
     {
         public double Time { get; set; }
         public string? Direction { get; set; }
         public string? Plate { get; set; }
+        public double? Appear { get; set; }
+        public double? Disappear { get; set; }
     }
 
     /// <summary>A ground-truth plate; the region (fractions of the picture) is left out when not given.</summary>

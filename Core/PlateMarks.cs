@@ -65,6 +65,13 @@ public static class PlateMarks
         return time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss\.f", CultureInfo.InvariantCulture) : time.ToString(@"m\:ss\.f", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>To the millisecond ("1:23.417"), for moments marked to the frame.</summary>
+    public static string FormatTimePrecise(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(Math.Max(0, Math.Round(seconds, 3)));
+        return time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss\.fff", CultureInfo.InvariantCulture) : time.ToString(@"m\:ss\.fff", CultureInfo.InvariantCulture);
+    }
+
     /// <summary>Reads seconds ("83.4") or minutes and seconds ("1:23.4", "0:01:23.4").</summary>
     public static bool TryParseTime(string text, out double seconds)
     {

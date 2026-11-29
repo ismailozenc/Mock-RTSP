@@ -19,7 +19,7 @@ namespace MockRtsp;
 ///                           starting with the part it is in now
 ///   all                     every camera again (the default), starting with the part each is in now
 /// A client that sends nothing within half a second gets every camera, with the part each is in now.
-/// Messages ("type"): hello, camera (added/removed), part, vehicle, plate; see the README.
+/// Messages ("type"): hello, camera (added/removed), part, vehicle, appear, disappear, plate; see the README.
 /// The server only sends; a client too slow to keep up (over 2000 lines behind) is disconnected.
 /// Thread-safe: Publish is called from the cameras' threads.
 /// </summary>
@@ -87,24 +87,37 @@ public sealed class TruthFeed : IDisposable
             partEnd = Math.Round(e.Part.End, 3),
             labelled = e.Vehicles.Count > 0 || e.MarkedEmpty,
             noVehicles = e.MarkedEmpty,
-            vehicles = e.Vehicles.Select(v => new { time = Math.Round(v.Time, 3), direction = v.DirectionText, plate = v.Plate }).ToArray()
+            vehicles = e.Vehicles.Select(v => new
+            {
+                time = Math.Round(v.Time, 3),
+                direction = v.DirectionText,
+                plate = v.Plate,
+                appear = v.Appear is double a ? Math.Round(a, 3) : (double?)null,
+                disappear = v.Disappear is double d ? Math.Round(d, 3) : (double?)null
+            }).ToArray()
         });
         _currentParts[camera] = line;
         Send(camera, line);
     }
 
-    /// <summary>A labelled vehicle's moment was streamed.</summary>
+    /// <summary>
+    /// A labelled vehicle's moment was streamed: "vehicle" at its time, "appear" / "disappear" when
+    /// its plate comes into view / leaves it (when marked in the scanner).
+    /// </summary>
     public void Vehicle(string camera, VehicleStreamedEventArgs e) =>
         Publish(camera, new
         {
-            type = "vehicle",
+            type = e.Moment switch { VehicleMoment.Appear => "appear", VehicleMoment.Disappear => "disappear", _ => "vehicle" },
             utc = Utc(e.Utc),
             camera,
             video = Path.GetFileName(e.Video.File),
-            videoTime = Math.Round(e.Vehicle.Time, 3),
+            videoTime = Math.Round(e.MomentTime, 3),
             part = e.Part.Number,
             direction = e.Vehicle.DirectionText,
-            plate = e.Vehicle.Plate
+            plate = e.Vehicle.Plate,
+            time = Math.Round(e.Vehicle.Time, 3),
+            appear = e.Vehicle.Appear is double a ? Math.Round(a, 3) : (double?)null,
+            disappear = e.Vehicle.Disappear is double d ? Math.Round(d, 3) : (double?)null
         });
 
     /// <summary>A ground-truth plate was streamed (the same moment as the ground-truth log).</summary>

@@ -14,10 +14,15 @@ public enum VehicleDirection
 /// Ground truth for vehicle detection: one vehicle in a video, at a moment in a playing part,
 /// with its direction and its plate (empty when it cannot be read or does not matter). It belongs
 /// to whichever playing part contains its time, so labels follow the parts when skips change.
+/// <paramref name="Appear"/> and <paramref name="Disappear"/> (optional) are when its plate comes into
+/// view and leaves it, marked in the scanner, so a detector's timing can be tested (Birel Plaka).
 /// </summary>
-public sealed record VehicleMark(double Time, VehicleDirection Direction, string Plate)
+public sealed record VehicleMark(double Time, VehicleDirection Direction, string Plate, double? Appear = null, double? Disappear = null)
 {
     public string DirectionText => Direction == VehicleDirection.Coming ? "coming" : "going";
+
+    /// <summary>Both moments are marked.</summary>
+    public bool HasSpan => Appear is not null && Disappear is not null;
 }
 
 /// <summary>A part of a video that is streamed: between two skips (or the start or end). Number counts from 1.</summary>
@@ -155,18 +160,30 @@ public static class VehicleLabels
             CountOutside(parts, vehicles, emptyParts, durationSeconds));
     }
 
-    /// <summary>Sorted by time, inside the video, plates trimmed.</summary>
-    public static List<VehicleMark> Normalize(IEnumerable<VehicleMark> vehicles, double durationSeconds) =>
-        vehicles
-            .Select(v => v with
+    /// <summary>Sorted by time, inside the video, plates trimmed; appear before disappear (swapped if not).</summary>
+    public static List<VehicleMark> Normalize(IEnumerable<VehicleMark> vehicles, double durationSeconds)
+    {
+        double Inside(double t) => Math.Max(0, durationSeconds > 0 ? Math.Min(t, durationSeconds) : t);
+        return vehicles
+            .Select(v =>
             {
-                Plate = (v.Plate ?? string.Empty).Trim(),
-                Time = Math.Max(0, durationSeconds > 0 ? Math.Min(v.Time, durationSeconds) : v.Time)
+                double? appear = v.Appear is double a ? Math.Round(Inside(a), 3) : null;
+                double? disappear = v.Disappear is double d ? Math.Round(Inside(d), 3) : null;
+                if (appear is double x && disappear is double y && x > y)
+                    (appear, disappear) = (y, x);
+                return v with
+                {
+                    Plate = (v.Plate ?? string.Empty).Trim(),
+                    Time = Inside(v.Time),
+                    Appear = appear,
+                    Disappear = disappear
+                };
             })
             .OrderBy(v => v.Time)
             .ThenBy(v => v.Direction)
             .ThenBy(v => v.Plate, StringComparer.Ordinal)
             .ToList();
+    }
 
     /// <summary>Sorted, inside the video, one per moment.</summary>
     public static List<double> NormalizeEmpty(IEnumerable<double> times, double durationSeconds) =>
@@ -208,22 +225,25 @@ public static class VehicleLabels
     // ===================================================================== CSV
 
     /// <summary>
-    /// One line per vehicle, with its part: part, part_start, part_end, time, direction, plate.
-    /// A part marked as having no vehicles gets one line with direction "none".
+    /// One line per vehicle, with its part: part, part_start, part_end, time, direction, plate,
+    /// appear, disappear (empty when not marked). A part marked as having no vehicles gets one line
+    /// with direction "none".
     /// </summary>
     public static string ToCsv(IReadOnlyList<PartLabels> groups)
     {
         var inv = CultureInfo.InvariantCulture;
-        var sb = new StringBuilder("part,part_start,part_end,time,direction,plate\r\n");
+        var sb = new StringBuilder("part,part_start,part_end,time,direction,plate,appear,disappear\r\n");
         foreach (var group in groups)
         {
             string part = $"{group.Part.Number},{group.Part.Start.ToString("0.###", inv)},{group.Part.End.ToString("0.###", inv)}";
             foreach (var v in group.Vehicles)
                 sb.Append(part).Append(',').Append(v.Time.ToString("0.###", inv)).Append(',')
-                  .Append(v.DirectionText).Append(',').Append(Csv.Escape(v.Plate)).Append("\r\n");
+                  .Append(v.DirectionText).Append(',').Append(Csv.Escape(v.Plate)).Append(',')
+                  .Append(v.Appear?.ToString("0.###", inv) ?? string.Empty).Append(',')
+                  .Append(v.Disappear?.ToString("0.###", inv) ?? string.Empty).Append("\r\n");
 
             if (group.Vehicles.Count == 0 && group.MarkedEmpty)
-                sb.Append(part).Append(",,none,\r\n");
+                sb.Append(part).Append(",,none,,,\r\n");
         }
 
         return sb.ToString();
