@@ -287,7 +287,8 @@ internal sealed class PlateScanner : IDisposable
         RoadPerspective? perspective = area.PerspectivePixels(width, height);
         if (detection.Width <= 0 || detection.Height <= 0)
             throw new InvalidOperationException("The detection area is empty at this picture size.");
-        double fps = 1000.0 / _settings.IntervalMs;
+        // Every frame of the playing parts, at the video's own frame rate.
+        double fps = info.FrameRate > 0 ? info.FrameRate : 25;
         double total = Math.Max(1e-6, parts.Sum(p => p.Length));
         double done = 0;
         var cars = new List<PlateCar>();
@@ -296,7 +297,7 @@ internal sealed class PlateScanner : IDisposable
         foreach (var part in parts)
         {
             cancel.ThrowIfCancellationRequested();
-            _fallbackPhotos.Clear();
+            _bestCrops.Clear();
             var travel = new TravelEstimator(TicksPerSecond);
             var groups = new ReadGroups(policy, _ocrConfig.Alphabet, TicksPerSecond);
             int frames = 0;
@@ -322,7 +323,7 @@ internal sealed class PlateScanner : IDisposable
                             time, DateTime.UnixEpoch.AddMilliseconds(time), tracks[i]);
                         var (_, closedNow) = groups.Add(read, () => new RgbFrame((byte[])rgb.Clone(), width, height));
                         closed.AddRange(closedNow);
-                        KeepFallbackPhoto(read, rgb, width, height);
+                        KeepBestCrops(read, rgb, width, height);
                     }
                 }
 
@@ -338,7 +339,7 @@ internal sealed class PlateScanner : IDisposable
             progress(done / total, Loc.T("part {0} of {1} done: {2} car(s) so far", part.Number, parts.Count, cars.Count));
         }
 
-        return new PlateScan(DateTime.UtcNow, PlateScanSettings.DetectorFile, PlateScanSettings.OcrFile, _settings.IntervalMs,
+        return new PlateScan(DateTime.UtcNow, PlateScanSettings.DetectorFile, PlateScanSettings.OcrFile, (int)Math.Round(1000 / fps),
             area.DetectionText, area.PerspectiveText, scanned, cars.OrderBy(c => c.Time).ToList());
     }
 
@@ -368,7 +369,7 @@ internal sealed class PlateScanner : IDisposable
                      "-ss", part.Start.ToString("0.000", inv), "-i", video,
                      "-t", part.Length.ToString("0.000", inv),
                      "-map", "0:v:0", "-an", "-sn", "-dn",
-                     "-vf", $"fps={fps.ToString("0.###", inv)},scale={width}:{height}",
+                     "-vf", $"fps={fps.ToString("0.######", inv)},scale={width}:{height}",
                      "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"
                  })
             psi.ArgumentList.Add(arg);
@@ -422,6 +423,12 @@ internal sealed class PlateScanner : IDisposable
         }
     }
 
+    /// <summary>
+    /// One car (the reads of one plate followed across frames): every text read for it with how
+    /// often, the most read one as its plate (no consensus rule: the person labelling picks the
+    /// right reading), its time the moment it was first read, from its first to its last read, its
+    /// direction, and the crops of the best read of that plate text.
+    /// </summary>
     private PlateCar ToCar(GroupView view)
     {
         try
@@ -436,8 +443,8 @@ internal sealed class PlateScanner : IDisposable
                 .OrderByDescending(r => r.Count)
                 .ThenByDescending(r => r.BestOcr)
                 .ToList();
+            string plate = readings.FirstOrDefault()?.Text ?? string.Empty;
 
-            var best = view.BestRead ?? reads.OrderByDescending(r => r.WeakestConfidence).First();
             var estimate = (view.TrackKey as TravelTrack)?.Estimate;
             string movement = estimate?.Direction switch
             {
@@ -449,29 +456,22 @@ internal sealed class PlateScanner : IDisposable
             };
 
             byte[]? plateJpeg = null, carJpeg = null;
-            if (view.Photo is RgbFrame photo)
-            {
-                plateJpeg = photo.Jpeg(Grow(best.Box, 0.15f, 0.35f), maxWidth: 360);
-                carJpeg = photo.Jpeg(Grow(best.Box, 2.5f, 5f), maxWidth: 480);
-            }
+            if (_bestCrops.TryGetValue((view.TrackKey, plate), out var crops) || _bestCrops.TryGetValue((view.TrackKey, string.Empty), out crops))
+                (plateJpeg, carJpeg) = (crops.Plate, crops.Car);
 
-            // No photo from Birel Plaka's choice (every read was below its box confidence minimum, so
-            // none was a candidate): the best read of the car's track, so even a car seen once has its picture.
-            if (plateJpeg is null && _fallbackPhotos.TryGetValue(view.TrackKey, out var fallback))
-                (plateJpeg, carJpeg) = (fallback.Plate, fallback.Car);
-
+            double first = Seconds(reads.Min(r => r.Time));
             return new PlateCar(
-                Seconds(reads.Min(r => r.Time)),
+                first,
                 Seconds(reads.Max(r => r.Time)),
-                Seconds(best.Time),
-                view.State == GroupState.Decided,
-                view.Text.Length > 0 ? view.Text : readings.FirstOrDefault()?.Text ?? string.Empty,
-                view.State == GroupState.Decided ? null : Reason(view),
+                first,                      // the moment it is first read
+                false,
+                plate,
+                null,
                 movement,
                 movement is "coming" or "going" ? null : DirectionGuess.Likely(estimate, reads.Select(r => (r.Time, r.Box)).ToList(), _settings.Travel),
                 view.Reads.Count,
-                view.Votes,
-                view.Consensus is { } c ? Math.Round(c.LowestShare, 3) : null,
+                readings.FirstOrDefault()?.Count ?? 0,
+                null,
                 readings,
                 plateJpeg,
                 carJpeg);
@@ -482,33 +482,21 @@ internal sealed class PlateScanner : IDisposable
         }
     }
 
-    /// <summary>Why a car's plate was not decided, in the words of Birel Plaka's ConsensusText.</summary>
-    private string Reason(GroupView view) => view.Reason switch
-    {
-        UndecidedReason.TooFewReads => view.Votes == 1 ? "Candidate: read once" : $"Candidate: read {view.Votes} times",
-        UndecidedReason.NothingRead => "No characters could be read",
-        UndecidedReason.CutOff => "Plate may be cut off: most reads touch the edge of the detection area",
-        UndecidedReason.TooFewCover => $"Character {view.ReasonPosition} was seen by too few reads",
-        UndecidedReason.Disagree => $"Reads disagree on character {view.ReasonPosition}",
-        UndecidedReason.Dissent => $"Several reads back a different answer for character {view.ReasonPosition}",
-        UndecidedReason.DissentingReads => "Several reads did not fit this plate (another car on the same spot?)",
-        _ => view.Reason.ToString()
-    };
+    /// <summary>Per car (track) and plate text: the crops of its best read so far ("" for reads with no text).</summary>
+    private readonly Dictionary<(object Track, string Text), (float Score, byte[]? Plate, byte[]? Car)> _bestCrops = new();
 
-    /// <summary>Per track (car): the crops of its best read so far, for a car Birel Plaka keeps no photo of.</summary>
-    private readonly Dictionary<object, (float Score, byte[]? Plate, byte[]? Car)> _fallbackPhotos = new();
-
-    /// <summary>Keeps the crops of a read when it is the best of its car so far (text read, then the surest box and characters).</summary>
-    private void KeepFallbackPhoto(Birel_Plaka.PlateRead read, byte[] rgb, int width, int height)
+    /// <summary>Keeps the crops of a read when it is the surest of its car and text so far.</summary>
+    private void KeepBestCrops(Birel_Plaka.PlateRead read, byte[] rgb, int width, int height)
     {
-        if (read.TrackKey is not { } key)
+        if (read.TrackKey is not { } track)
             return;
-        float score = (read.Text.Length > 0 ? 2 : 0) + read.DetectionConfidence + read.WeakestConfidence;
-        if (_fallbackPhotos.TryGetValue(key, out var kept) && kept.Score >= score)
+        var key = (track, read.Text);
+        float score = read.DetectionConfidence + read.WeakestConfidence;
+        if (_bestCrops.TryGetValue(key, out var kept) && kept.Score >= score)
             return;
 
         var frame = new RgbFrame(rgb, width, height);
-        _fallbackPhotos[key] = (score, frame.Jpeg(Grow(read.Box, 0.15f, 0.35f), maxWidth: 360), frame.Jpeg(Grow(read.Box, 2.5f, 5f), maxWidth: 480));
+        _bestCrops[key] = (score, frame.Jpeg(Grow(read.Box, 0.15f, 0.35f), maxWidth: 360), frame.Jpeg(Grow(read.Box, 2.5f, 5f), maxWidth: 480));
     }
 
     private static double Seconds(long ticks) => Math.Round(ticks / TicksPerSecond, 3);

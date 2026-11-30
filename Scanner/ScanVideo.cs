@@ -431,11 +431,12 @@ internal sealed class ScanVideo : IDisposable
     }
 
     /// <summary>
-    /// Fills one part that has no labels yet (no vehicles, not checked as empty) with the cars read in
-    /// it: each at its best read's time, with its most likely direction and its plate (voted, or the
-    /// best guess). A car whose plate was read even once is a candidate and is used; a car with no
-    /// plate text needs [Travel] MinReads pictures (else it is left out as a glimpse). A part with a
-    /// car whose direction nothing tells is left to label. A prefilled part is marked to check.
+    /// Fills one part that has no labels yet (no vehicles, not checked as empty: parts labelled by hand
+    /// are never touched) with the cars read in it: each car whose plate was read at least once, at
+    /// the moment it was first read, with its most read text, its most likely direction, and its
+    /// plate appearing and disappearing at its first and last read. A car whose direction nothing
+    /// tells is left out (the part stays to check); when none is left the part stays to label. A
+    /// prefilled part is marked to check.
     /// Returns a note when the part had cars to prefill (added = 0: left to label), else null.
     /// </summary>
     private string? PrefillPart(PlayingPart part, out int added)
@@ -444,11 +445,11 @@ internal sealed class ScanVideo : IDisposable
         if (Reading is null || _vehicles.Any(v => part.Contains(v.Time, Duration)) || _emptyParts.Any(t => part.Contains(t, Duration)))
             return null;
 
-        int minReads = PlateScanSettings.BirelPlakaFactory.Travel.MinReads;
-        var cars = Reading.CarsIn(part, Duration).Where(c => c.Plate.Length > 0 || c.Reads >= minReads).ToList();
-        if (cars.Count == 0)
+        var read = Reading.CarsIn(part, Duration).Where(c => c.Plate.Length > 0).ToList();
+        if (read.Count == 0)
             return null;
-        if (cars.Any(c => c.MostLikelyDirection is null))
+        var cars = read.Where(c => c.MostLikelyDirection is not null).ToList();
+        if (cars.Count == 0)
             return Loc.T("part {0}: nothing tells a car's direction, left to label", part.Number);
 
         foreach (var car in cars)
@@ -457,7 +458,9 @@ internal sealed class ScanVideo : IDisposable
         _vehicles = VehicleLabels.Normalize(_vehicles, Duration);
         _toCheck.Add(Math.Round(part.Middle, 3));
         added = cars.Count;
-        return Loc.T("part {0} prefilled with {1} vehicle(s)", part.Number, cars.Count);
+        return read.Count > cars.Count
+            ? Loc.T("part {0} prefilled with {1} vehicle(s); {2} left out (nothing tells their direction): add them from the cars list", part.Number, cars.Count, read.Count - cars.Count)
+            : Loc.T("part {0} prefilled with {1} vehicle(s)", part.Number, cars.Count);
     }
 
     /// <summary>A reading that ended (finished or stopped): saved as it is.</summary>

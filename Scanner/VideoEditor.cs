@@ -1124,8 +1124,7 @@ public sealed partial class VideoEditor : UserControl
             {
                 var car = _partCars[i];
                 _plateImages.Images.Add(Thumbnail(car.PlateJpeg));
-                bool candidate = !car.Decided && car.Votes < PlateScanSettings.BirelPlakaFactory.Rules.MinReads;
-                var item = new ListViewItem(car.Decided || candidate ? car.Plate : car.Plate + " ?", i);
+                var item = new ListViewItem(car.Plate, i);
                 item.SubItems.Add(DirectionText(car));
                 item.SubItems.Add(PlateMarks.FormatTime(car.Time));
                 item.SubItems.Add(car.Reads.ToString());
@@ -1164,12 +1163,12 @@ public sealed partial class VideoEditor : UserControl
     private string Result(PlateCar car)
     {
         // Reasons are saved in English with the reading; shown in the current language.
-        // Fewer reads than Birel Plaka's consensus needs: a candidate (seen once is enough), not a failure.
-        // Also for readings saved before, whose reason says "Too few reads".
+        // Every reading is listed with its count (below); no rule decides: pick the right one.
+        // (Readings made before by Birel Plaka's consensus still say "decided".)
         string result = car.Decided ? Loc.T("decided ({0} reads agree)", car.Votes)
-            : car.Votes < PlateScanSettings.BirelPlakaFactory.Rules.MinReads && car.Plate.Length > 0
-                ? Loc.T(car.Reads == 1 ? "candidate: read once" : "candidate: read {0} times", car.Reads)
-            : car.Reason is { } reason ? Loc.Translate(reason) : Loc.T("not decided");
+            : car.Plate.Length == 0 ? Loc.T(car.Reads == 1 ? "seen once, no text read" : "seen {0} times, no text read", car.Reads)
+            : car.Readings.Count <= 1 ? Loc.T(car.Reads == 1 ? "read once" : "read {0} times", car.Reads)
+            : Loc.T("read {0} times, {1} different readings: pick the right one", car.Reads, car.Readings.Count);
         return _used.Contains(car) ? Loc.T("added; {0}", result) : result;
     }
 

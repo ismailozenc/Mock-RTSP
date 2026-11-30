@@ -208,8 +208,8 @@ internal sealed class ScanQueue : IDisposable
 
             _scanner ??= await Task.Run(() => new PlateScanner(_ffmpeg, _modelsFolder, PlateScanSettings.BirelPlakaFactory), cancel);
             var scanner = _scanner;
-            var settings = PlateScanSettings.BirelPlakaFactory;
-            video.BeginReading(new PlateScan(DateTime.UtcNow, PlateScanSettings.DetectorFile, PlateScanSettings.OcrFile, settings.IntervalMs,
+            video.BeginReading(new PlateScan(DateTime.UtcNow, PlateScanSettings.DetectorFile, PlateScanSettings.OcrFile,
+                (int)Math.Round(1000 / (video.Info.FrameRate > 0 ? video.Info.FrameRate : 25)),
                 area.DetectionText, area.PerspectiveText, new List<ScannedPart>(), new List<PlateCar>()));
 
             long shown = 0;
