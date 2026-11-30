@@ -118,6 +118,7 @@ public sealed partial class VideoEditor : UserControl
         if (ReferenceEquals(video, _video))
             return;
 
+        _player.EndScanFrame();         // another video: not a "stop watching" (the box stays as it is)
         if (_video is not null)
         {
             CommitCurrent(quiet: true);
@@ -962,6 +963,42 @@ public sealed partial class VideoEditor : UserControl
         else
             Status(Loc.T("{0}: appears {1}, disappears {2}.", e.Vehicle.Plate.Length > 0 ? e.Vehicle.Plate : Loc.T(e.Vehicle.DirectionText),
                 PlateMarks.FormatTimePrecise(e.Appear), PlateMarks.FormatTimePrecise(e.Disappear)));
+    }
+
+    // ===================================================================== watching the plate scan
+
+    /// <summary>
+    /// A frame the plate scan is reading: shown in the player (with the plates found) when this
+    /// video is shown and "Watch the plate scan" is ticked. Takes the picture.
+    /// </summary>
+    internal void ShowScanFrame(ScanVideo video, ScanView view)
+    {
+        if (video != _video || !_watchScan.Checked || IsDisposed)
+        {
+            view.Picture.Dispose();
+            return;
+        }
+
+        int found = view.Plates.Count;
+        string caption = Loc.T("Reading plates: part {0} ({1} of {2} read), {3}; {4} plate(s) in this frame, {5} car(s) so far",
+            view.Part.Number, view.PartIndex + 1, view.PartCount, PlateMarks.FormatTime(view.Time), found, view.CarsSoFar);
+        _player.ShowScanFrame(view.Picture, caption, view.Plates);
+    }
+
+    /// <summary>The plate scan of the video shown ended: the player shows its part again.</summary>
+    internal void EndScanFrames() => _player.EndScanFrame();
+
+    /// <summary>Played, stepped or picked a part while watching: watching stops (tick the box to watch again).</summary>
+    private void OnScanViewLeft(object? sender, EventArgs e)
+    {
+        _watchScan.Checked = false;
+        Status(Loc.T("Stopped watching the plate scan; tick Watch the plate scan to see it again."));
+    }
+
+    private void OnWatchScanChanged(object? sender, EventArgs e)
+    {
+        if (!_watchScan.Checked)
+            _player.EndScanFrame();
     }
 
     private void OnAppearHereClick(object? sender, EventArgs e) => MarkHere(appear: true);

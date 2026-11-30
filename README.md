@@ -150,6 +150,10 @@ When a part has been read and has no labels yet (no vehicles, not checked as "no
 - **From Birel Plaka...** takes both from one of Birel Plaka's cameras: choose its `camera-settings.ini` (next to `Birel Plaka.exe`, or in `profiles\<name>\`), then the camera. Birel Plaka keeps them as fractions of the picture, so they fit as long as the video shows the same view. The file is only read.
 - Both are saved with the video, in Birel Plaka's own format (`Roi=` / `Perspective=` values), so they can be copied back. The plates read remember the area they were read with; when it has changed since, the editor says so: scan the video again with **Read plates again** ticked.
 
+Which parts are read: only the playing parts (gaps are never read), and not the parts checked as "No vehicles in this part". The log says how many parts and how many seconds of the video that is.
+
+**Watching the scan**: while plates are read, the player shows the frame being read about 4 times a second, with each plate found boxed in yellow with its text, and a line saying which part, which moment, and how many cars so far. Playing, stepping, a click on the picture or picking a part goes back to the part you were labelling and stops watching; tick **Watch the plate scan** (under the player) to watch again.
+
 How it reads: every frame of each playing part is decoded by FFmpeg (at the video's own frame rate, at most 1920 wide). In every frame the detection area (or the whole picture) is stretched to the detector's input (threshold 0.50); each plate box is cropped and read by the OCR; the plates are followed from frame to frame (with the road perspective when there is one), so the reads of one plate make one car. No consensus rule decides a car's plate: every text read for it is listed with how many times it was read (the readings list), the most read one first, and you pick the right one. Reading every frame takes about 2.5 times as long as the 10 pictures a second it read before.
 
 **The cars list**: each car with the picture of its best read of the plate shown, its direction, when it was first read, how many times it was read, and "read 12 times, 3 different readings: pick the right one" when the reads differ. Selecting a car lists its readings with their counts. The models come with the scanner (`models\` next to the exe). The results are saved in `<video file>.mockrtsp.plates.json`.
@@ -626,6 +630,11 @@ Newest last. Commit hashes are on `main` (the history of the v2 and v3 branches 
 - The plate scan reads every frame of the playing parts. Birel Plaka's consensus rule (5 agreeing reads, 72 % agreement) no longer decides a car's plate: each car lists every text read for it with its count, the most read first, to pick from. Each car's picture is the best read of that text.
 - Empty parts are filled with every car whose plate was read, at its first read, appearing and disappearing at its first and last read; parts labelled by hand are not touched.
 - Checked: the filling rules on a real video file with made-up reads (console test on Linux .NET 8: empty part filled, a car read once included, hand-labelled and "no vehicles" parts left alone, a car without direction or text not used). The scan itself was compiled, not run: its picture crops need Windows' imaging. Not yet run on Windows.
+
+**2026-11-30: watch the plate scan; parts with no vehicles are not read**
+- The plate scan no longer reads the parts checked as "No vehicles in this part" (it read every playing part before), and the log says how many seconds it reads.
+- The player shows the frame being read, with the plates found, while the scan runs (Watch the plate scan).
+- Checked: the scan view under Mono WinForms (shown with its boxes and line, a step goes back to the part and stops watching, the end of the scan does not untick the box), with a screenshot. The scan itself was compiled, not run (its pictures need Windows' imaging). Not yet run on Windows.
 
 ## Where we left off
 

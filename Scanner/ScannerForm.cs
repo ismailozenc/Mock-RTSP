@@ -54,6 +54,7 @@ public sealed partial class ScannerForm : Form
             _queue = new ScanQueue(this, _ffmpeg, _models, () => _options.GapDefaults, () => _options.GraphicsCard);
             _queue.StateChanged += OnQueueChanged;
             _queue.Message += (_, message) => Log(message);
+            _queue.FrameRead += (_, e) => _editor.ShowScanFrame(e.Video, e.View);
         }
 
         if (!File.Exists(Path.Combine(_models, PlateScanSettings.DetectorFile)))
@@ -354,6 +355,10 @@ public sealed partial class ScannerForm : Form
 
         if (_queue is not null && _videos.SelectedItems.Count == 1 && _open.TryGetValue((string)_videos.SelectedItems[0].Tag!, out var shown))
             _editor.ShowTitle(_queue.JobOf(shown) is { Step: ScanStep.Gaps or ScanStep.Plates or ScanStep.Waiting } job ? job.Status : null);
+
+        // No plates being read now: the player shows its part again.
+        if (_queue?.Current is not { Step: ScanStep.Plates })
+            _editor.EndScanFrames();
 
         UpdateButtons();
     }

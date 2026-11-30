@@ -35,6 +35,7 @@ public sealed partial class VideoEditor
     private Button _wholePicture = null!;
     private Button _removePerspective = null!;
     private Button _fromBirel = null!;
+    private CheckBox _watchScan = null!;
     private Label _areaNote = null!;
     private ListView _partList = null!;
     private ColumnHeader _colNumber = null!;
@@ -117,6 +118,7 @@ public sealed partial class VideoEditor
         _wholePicture = new Button();
         _removePerspective = new Button();
         _fromBirel = new Button();
+        _watchScan = new CheckBox();
         _areaNote = new Label();
         _partList = new ListView();
         _colNumber = new ColumnHeader();
@@ -288,6 +290,10 @@ public sealed partial class VideoEditor
         _removePerspective.Text = "No perspective";
         _fromBirel.AutoSize = true;
         _fromBirel.Text = "From Birel Plaka...";
+        _watchScan.AutoSize = true;
+        _watchScan.Checked = true;
+        _watchScan.Margin = new Padding(10, 7, 3, 3);
+        _watchScan.Text = "Watch the plate scan";
         _areaNote.AutoSize = true;
         _areaNote.ForeColor = SystemColors.GrayText;
         _areaNote.Margin = new Padding(0, 2, 3, 0);
@@ -303,8 +309,9 @@ public sealed partial class VideoEditor
         _areaTools.Controls.Add(_wholePicture);
         _areaTools.Controls.Add(_removePerspective);
         _areaTools.Controls.Add(_fromBirel);
+        _areaTools.Controls.Add(_watchScan);
         _areaTools.Controls.Add(_areaNote);
-        _areaTools.SetFlowBreak(_fromBirel, true);
+        _areaTools.SetFlowBreak(_watchScan, true);
 
         _left.RowCount = 3;
         _left.RowStyles.Add(new RowStyle(SizeType.Percent, 68F));
@@ -567,6 +574,8 @@ public sealed partial class VideoEditor
         _wholePicture.Click += new EventHandler(OnWholePictureClick);
         _removePerspective.Click += new EventHandler(OnRemovePerspectiveClick);
         _fromBirel.Click += new EventHandler(OnFromBirelClick);
+        _watchScan.CheckedChanged += new EventHandler(OnWatchScanChanged);
+        _player.ScanViewLeft += new EventHandler(OnScanViewLeft);
 
         // ================= Control =================
         AutoScaleDimensions = new SizeF(7F, 15F);   // Segoe UI 9pt at 96 DPI (100%)

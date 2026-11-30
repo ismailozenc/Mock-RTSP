@@ -43,6 +43,13 @@ internal sealed record PlateScanSettings(
     public const string OcrConfigFile = "cct_xs_v2_global_plate_config.yaml";
 }
 
+/// <summary>
+/// A frame being read, for watching the scan: the picture (scaled down), the plates found in it
+/// (boxes in picture pixels, with their text), where it is, and how far the scan is.
+/// </summary>
+internal sealed record ScanView(Bitmap Picture, double Time, PlayingPart Part, int PartIndex, int PartCount,
+    IReadOnlyList<(RectangleF Box, string Text)> Plates, int CarsSoFar);
+
 /// <summary>One distinct text read for a car: how often, and the best OCR and box confidence.</summary>
 internal sealed record PlateReading(string Text, int Count, double BestOcr, double BestDetection);
 
@@ -267,9 +274,13 @@ internal sealed class PlateScanner : IDisposable
     /// cancelled (the parts done so far have been reported to <paramref name="partDone"/>).
     /// <paramref name="partDone"/> gets each part as soon as it is read, with its cars (on this thread).
     /// </summary>
+    /// <param name="show">Gets a frame being read, about 4 times a second, for watching the scan (it owns the picture); may be null.</param>
     public PlateScan Scan(string videoPath, VideoInfo info, IReadOnlyList<PlayingPart> parts, ReadArea area,
-        Action<double, string> progress, Action<ScannedPart, IReadOnlyList<PlateCar>> partDone, CancellationToken cancel)
+        Action<double, string> progress, Action<ScannedPart, IReadOnlyList<PlateCar>> partDone, CancellationToken cancel,
+        Action<ScanView>? show = null)
     {
+        var shownAt = Stopwatch.StartNew();
+        long lastShown = -1000;
         AppConfig.Travel = _settings.Travel;           // what the copied TravelEstimator reads
 
         var policy = new GroupPolicy(
@@ -328,6 +339,13 @@ internal sealed class PlateScanner : IDisposable
                 }
 
                 cars.AddRange(closed.Select(ToCar));
+
+                if (show is not null && shownAt.ElapsedMilliseconds - lastShown >= 250)
+                {
+                    lastShown = shownAt.ElapsedMilliseconds;
+                    show(View(rgb, width, height, seconds, part, parts, hits, cars.Count));
+                }
+
                 progress((done + Math.Min(part.Length, seconds - part.Start)) / total, Loc.T("part {0} of {1}: {2} car(s) so far", part.Number, parts.Count, cars.Count));
             }
 
@@ -480,6 +498,46 @@ internal sealed class PlateScanner : IDisposable
         {
             view.Photo?.Release();
         }
+    }
+
+    /// <summary>The frame scaled down to at most 960 wide, with the plates found in it, for watching the scan.</summary>
+    private static ScanView View(byte[] rgb, int width, int height, double seconds, PlayingPart part, IReadOnlyList<PlayingPart> parts,
+        List<PlateHit> hits, int cars)
+    {
+        int w = Math.Min(width, 960), h = Math.Max(1, (int)Math.Round(height * (double)w / width));
+        using var full = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+        var data = full.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+        try
+        {
+            var row = new byte[width * 3];
+            for (int y = 0; y < height; y++)
+            {
+                int src = y * width * 3;
+                for (int x = 0; x < width; x++)
+                {
+                    row[x * 3] = rgb[src + x * 3 + 2];      // GDI+ rows are BGR
+                    row[x * 3 + 1] = rgb[src + x * 3 + 1];
+                    row[x * 3 + 2] = rgb[src + x * 3];
+                }
+                Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, width * 3);
+            }
+        }
+        finally
+        {
+            full.UnlockBits(data);
+        }
+
+        var picture = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+        using (var g = Graphics.FromImage(picture))
+        {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+            g.DrawImage(full, new Rectangle(0, 0, w, h));
+        }
+
+        float scale = w / (float)width;
+        var plates = hits.Select(hit => (new RectangleF(hit.Box.X * scale, hit.Box.Y * scale, hit.Box.Width * scale, hit.Box.Height * scale), hit.Ocr.Text)).ToList();
+        int index = parts.ToList().IndexOf(part);
+        return new ScanView(picture, seconds, part, index, parts.Count, plates, cars);
     }
 
     /// <summary>Per car (track) and plate text: the crops of its best read so far ("" for reads with no text).</summary>

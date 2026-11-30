@@ -74,6 +74,9 @@ internal sealed class ScanQueue : IDisposable
     /// <summary>A line for the log.</summary>
     public event EventHandler<string>? Message;
 
+    /// <summary>A frame being read by the plate scan, on the UI thread (the handler owns the picture: dispose it).</summary>
+    public event EventHandler<(ScanVideo Video, ScanView View)>? FrameRead;
+
     /// <summary>The job of a video: running, waiting, or the last one that ended; null when never queued.</summary>
     public ScanJob? JobOf(ScanVideo video) =>
         (Current is { } c && c.Video == video ? c : null)
@@ -198,13 +201,18 @@ internal sealed class ScanQueue : IDisposable
         // 2. The plates and directions of every playing part, part by part.
         if (job.PlatesAgain || video.Reading is null)
         {
-            var parts = video.Parts;
+            // The playing parts (gaps are never read), except those checked as having no vehicles.
+            var playing = video.Parts;
+            var groups = VehicleLabels.Group(playing, video.Vehicles, video.EmptyParts, video.Duration);
+            var parts = playing.Where((_, i) => !(groups[i].MarkedEmpty && groups[i].Vehicles.Count == 0)).ToList();
             var area = video.ReadArea;
             job.Step = ScanStep.Plates;
             job.Progress = 0;
             job.Status = Loc.T("reading plates");
             StateChanged?.Invoke(this, EventArgs.Empty);
-            Say($"{video.Name}: reading the plates of {parts.Count} playing part(s) in {area.Describe()}...");
+            Say($"{video.Name}: reading the plates of {parts.Count} playing part(s), {parts.Sum(p => p.Length):0} s of the {video.Duration:0} s video"
+                + (playing.Count > parts.Count ? $" ({playing.Count - parts.Count} part(s) checked as having no vehicles left out)" : string.Empty)
+                + $", every frame, in {area.Describe()}...");
 
             _scanner ??= await Task.Run(() => new PlateScanner(_ffmpeg, _modelsFolder, PlateScanSettings.BirelPlakaFactory), cancel);
             var scanner = _scanner;
@@ -235,7 +243,14 @@ internal sealed class ScanQueue : IDisposable
                         if (note is not null)
                             Say($"{video.Name}: {note}.");
                     }),
-                    cancel), cancel);
+                    cancel,
+                    view => Post(() =>
+                    {
+                        if (FrameRead is null)
+                            view.Picture.Dispose();
+                        else
+                            FrameRead.Invoke(this, (video, view));
+                    })), cancel);
             }
             finally
             {

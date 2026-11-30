@@ -118,6 +118,57 @@ public sealed class PartPlayer : Control
     /// <summary>Raised when the picture shown changes (another moment of the video).</summary>
     public event EventHandler? PositionChanged;
 
+    /// <summary>Raised when the user plays, steps or jumps while a frame of the plate scan was shown (watching it stops).</summary>
+    public event EventHandler? ScanViewLeft;
+
+    // A frame being read by the plate scan, shown instead of the part (see ShowScanFrame).
+    private Bitmap? _scanPicture;
+    private string _scanCaption = string.Empty;
+    private IReadOnlyList<(RectangleF Box, string Text)> _scanPlates = Array.Empty<(RectangleF, string)>();
+
+    /// <summary>True while a frame of the plate scan is shown.</summary>
+    public bool ShowingScan => _scanPicture is not null;
+
+    /// <summary>
+    /// Shows a frame the plate scan is reading, with the plates found boxed and a caption, instead of
+    /// the part (which stops). The player takes the picture. Playing, stepping or jumping goes back
+    /// to the part (and raises ScanViewLeft).
+    /// </summary>
+    public void ShowScanFrame(Bitmap picture, string caption, IReadOnlyList<(RectangleF Box, string Text)> plates)
+    {
+        if (_scanPicture is null)
+        {
+            StopDecoder();
+            _paused = true;
+            UpdateButtons();
+        }
+
+        _scanPicture?.Dispose();
+        _scanPicture = picture;
+        _scanCaption = caption;
+        _scanPlates = plates;
+        Invalidate(VideoArea);
+    }
+
+    /// <summary>Stops showing the plate scan; the part's picture comes back (paused).</summary>
+    public void EndScanFrame()
+    {
+        if (_scanPicture is null)
+            return;
+        _scanPicture.Dispose();
+        _scanPicture = null;
+        Invalidate();
+    }
+
+    /// <summary>The user does something with the part while the scan was shown: back to the part.</summary>
+    private void LeaveScanView()
+    {
+        if (_scanPicture is null)
+            return;
+        EndScanFrame();
+        ScanViewLeft?.Invoke(this, EventArgs.Empty);
+    }
+
     /// <summary>Raised when a plate lane is clicked, with its index.</summary>
     public event EventHandler<int>? LaneSelected;
 
@@ -241,6 +292,7 @@ public sealed class PartPlayer : Control
     /// </summary>
     public void PlayPart(double startSeconds, double endSeconds, double? showAt = null)
     {
+        LeaveScanView();
         _start = Math.Max(0, startSeconds);
         _end = Math.Max(_start + 0.05, endSeconds);
         _paused = showAt is null;
@@ -271,6 +323,14 @@ public sealed class PartPlayer : Control
 
     private void TogglePause()
     {
+        if (_scanPicture is not null)
+        {
+            // Watching the scan: a click or Play goes back to the part, paused where it was.
+            LeaveScanView();
+            Focus();
+            return;
+        }
+
         _paused = !_paused;
         _nextDue = _clock.Elapsed.TotalSeconds;
 
@@ -291,6 +351,7 @@ public sealed class PartPlayer : Control
     /// </summary>
     private void StepFrame(int direction)
     {
+        LeaveScanView();
         _paused = true;
 
         if (direction < 0)
@@ -381,6 +442,7 @@ public sealed class PartPlayer : Control
     /// <summary>Starts decoding at a moment (the first picture at or after it); paused, it waits for that picture and shows it.</summary>
     private void SeekTo(double seconds, bool keepPaused)
     {
+        LeaveScanView();
         _paused = keepPaused;
         if (!StartDecoder(Clamp(seconds, _start, Math.Max(_start, _end - 0.5 / FrameRate))))
             return;
@@ -583,7 +645,11 @@ public sealed class PartPlayer : Control
             g.Clear(BackColor);
             var area = VideoArea;
 
-            if (_message is not null || _picture is null)
+            if (_scanPicture is not null)
+            {
+                DrawScanFrame(g, area);
+            }
+            else if (_message is not null || _picture is null)
             {
                 string text = _message is not null ? Loc.Translate(_message) : Loc.T(_file is null ? "Select a playing part to see it here." : "Loading the video...");
                 TextRenderer.DrawText(g, text, Font, area, Color.Gray,
@@ -614,6 +680,38 @@ public sealed class PartPlayer : Control
         {
             ErrorReporter.Report(ex, "Drawing the part player");
         }
+    }
+
+    /// <summary>A frame of the plate scan: the picture, a yellow box and the text read for each plate found, and the caption on top.</summary>
+    private void DrawScanFrame(Graphics g, Rectangle area)
+    {
+        var picture = _scanPicture!;
+        float scale = Math.Min(area.Width / (float)picture.Width, area.Height / (float)picture.Height);
+        float w = picture.Width * scale, h = picture.Height * scale;
+        var fit = new RectangleF(area.Left + (area.Width - w) / 2, area.Top + (area.Height - h) / 2, w, h);
+        g.InterpolationMode = InterpolationMode.Bilinear;
+        g.DrawImage(picture, fit);
+
+        using var pen = new Pen(Color.Gold, 2);
+        foreach (var (box, text) in _scanPlates)
+        {
+            var r = new RectangleF(fit.X + box.X * scale, fit.Y + box.Y * scale, box.Width * scale, box.Height * scale);
+            g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
+            if (text.Length > 0)
+            {
+                var size = TextRenderer.MeasureText(text, Font);
+                var label = new Rectangle((int)r.X, (int)r.Y - size.Height - 2, size.Width + 4, size.Height + 2);
+                using var back = new SolidBrush(Color.FromArgb(200, 0, 0, 0));
+                g.FillRectangle(back, label);
+                TextRenderer.DrawText(g, text, Font, label, Color.Gold, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        var captionSize = TextRenderer.MeasureText(_scanCaption, Font);
+        var box2 = new Rectangle(area.Left + 6, area.Top + 6, Math.Min(area.Width - 12, captionSize.Width + 10), captionSize.Height + 6);
+        using (var back = new SolidBrush(Color.FromArgb(190, 0, 0, 0)))
+            g.FillRectangle(back, box2);
+        TextRenderer.DrawText(g, _scanCaption, Font, box2, Color.Khaki, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 
     /// <summary>The bar under the picture: the whole part, with the moment shown.</summary>
