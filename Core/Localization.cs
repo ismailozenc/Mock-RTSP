@@ -357,6 +357,8 @@ public static class Loc
         ["Appears"] = "Görünür",
         ["Disappears"] = "Kaybolur",
         ["Appears here"] = "Burada görünür",
+        ["That vehicle is not in the labels any more."] = "Bu araç artık etiketlerde yok.",
+        ["{0}: appears {1}, disappears {2}."] = "{0}: {1} görünür, {2} kaybolur.",
         ["Disappears here"] = "Burada kaybolur",
         ["  (drag to mark)"] = "  (işaretlemek için sürükleyin)",
         ["Row {0}: '{1}' is not a time in part {2} ({3} to {4})."] = "Satır {0}: '{1}' bölüm {2} içinde bir zaman değil ({3} - {4}).",

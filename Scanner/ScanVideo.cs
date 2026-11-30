@@ -297,6 +297,27 @@ internal sealed class ScanVideo : IDisposable
         Save(VideoChange.Labels);
     }
 
+    /// <summary>
+    /// Sets when a vehicle's plate appears and disappears (dragged on the timeline), kept inside its
+    /// part, and saves. False when the vehicle is not there any more.
+    /// </summary>
+    public bool SetVehicleMoments(VehicleMark vehicle, double appear, double disappear)
+    {
+        int index = _vehicles.FindIndex(v => v == vehicle);
+        if (index < 0)
+            index = _vehicles.FindIndex(v => Math.Abs(v.Time - vehicle.Time) < 0.0005 && v.Plate == vehicle.Plate);
+        if (index < 0)
+            return false;
+
+        var part = Parts.FirstOrDefault(p => p.Contains(vehicle.Time, Duration));
+        double Inside(double t) => part is null ? t : Math.Max(part.Start, Math.Min(part.End, t));
+        var list = _vehicles.ToList();
+        list[index] = list[index] with { Appear = Inside(appear), Disappear = Inside(disappear) };
+        _vehicles = VehicleLabels.Normalize(list, Duration);
+        Save(VideoChange.Labels);
+        return true;
+    }
+
     /// <summary>Deletes the labels that lie in gaps now (never streamed).</summary>
     public int DeleteLabelsInGaps()
     {

@@ -12,18 +12,26 @@ namespace MockRtsp;
 ///   Right-click             delete a skip range, add one, or clear them all; label a playing part;
 ///                           join the parts either side of a gap, or split a joined part again
 ///   Double-click the labels strip (under the play strip): label that playing part
+///   Drag a plate's edge in the plate band (under the labels strip): when it appears / disappears
+///   (PlateMomentsChanged; only with EditPlateMoments)
 ///   Mouse wheel             scroll; Ctrl + wheel zooms around the mouse
 /// With <see cref="EditSkips"/> off (the RTSP app, which only shows what the scanner found) the
 /// skips cannot be changed here.
 /// While playing, it scrolls by itself to keep the playhead in view, unless the user has
 /// just scrolled.
 /// </summary>
+/// <summary>A plate's edge was dragged on the timeline: the vehicle as it was, and when its plate now appears and disappears.</summary>
+public sealed record PlateMomentsChangedEventArgs(VehicleMark Vehicle, double Appear, double Disappear);
+
 public sealed class Timeline : Control
 {
     private static readonly double[] RulerSteps = { 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200 };
     private const int EdgeGrab = 6;             // pixels either side of an edge that grab it
 
-    private enum DragMode { None, Seek, Edge, Create }
+    private enum DragMode { None, Seek, Edge, Create, PlateEdge }
+
+    private const int PlateRowHeight = 11;
+    private const int MaxPlateRows = 4;         // more plates at once share the last row
 
     private readonly HScrollBar _scroll = new();
     private readonly PreviewPopup _preview = new();
@@ -50,6 +58,7 @@ public sealed class Timeline : Control
     private int _edgeRange = -1;
     private bool _edgeIsStart;
     private int _hoverX = -1;
+    private Point? _lastMouse;
 
     /// <summary>Raised when the user picks a moment, with the time in seconds.</summary>
     public event EventHandler<double>? SeekRequested;
@@ -62,6 +71,30 @@ public sealed class Timeline : Control
 
     /// <summary>False: the skips are only shown (no edges to drag, no Shift + drag, no skip menu).</summary>
     public bool EditSkips { get; set; } = true;
+
+    /// <summary>
+    /// Shows the plate band: each labelled vehicle's plate as a bar from when it appears to when it
+    /// disappears, with edges to drag, like the gaps' edges (dashed when not marked yet).
+    /// </summary>
+    public bool EditPlateMoments
+    {
+        get => _editPlateMoments;
+        set
+        {
+            _editPlateMoments = value;
+            Invalidate();
+        }
+    }
+
+    private bool _editPlateMoments;
+
+    /// <summary>Raised when a plate's edge is let go after a drag: the vehicle as it was, and its new moments.</summary>
+    public event EventHandler<PlateMomentsChangedEventArgs>? PlateMomentsChanged;
+
+    // The plate edge being dragged: the vehicle, which edge, its moments so far, and the part it stays in.
+    private VehicleMark? _plateDrag;
+    private bool _plateDragAppear;
+    private double _plateAppear, _plateDisappear, _plateMin, _plateMax;
 
     /// <summary>Raised when the user asks to join the two playing parts either side of a gap, with a moment in the gap.</summary>
     public event EventHandler<double>? JoinPartsRequested;
@@ -194,6 +227,8 @@ public sealed class Timeline : Control
     /// </summary>
     public void SetLabels(IReadOnlyList<VehicleMark> vehicles, IReadOnlyList<double> emptyParts)
     {
+        if (_drag == DragMode.PlateEdge)
+            return;                                 // not while a plate's edge is held
         if (_vehicles.SequenceEqual(vehicles) && _emptyParts.SequenceEqual(emptyParts))
             return;
 
@@ -289,7 +324,71 @@ public sealed class Timeline : Control
 
     /// <summary>The bar with the skip blocks and the motion graph, above the play strip.</summary>
     private Rectangle BarArea =>
-        new(0, RulerHeight, ViewWidth, Math.Max(1, ClientSize.Height - RulerHeight - _scroll.Height - PlayStripHeight - LabelStripHeight));
+        new(0, RulerHeight, ViewWidth, Math.Max(1, ClientSize.Height - RulerHeight - _scroll.Height - PlayStripHeight - LabelStripHeight - PlateBandHeight));
+
+    /// <summary>The plate band under the labels strip: one row per plate at a time, up to MaxPlateRows.</summary>
+    private Rectangle PlateBandArea =>
+        new(0, RulerHeight + BarArea.Height + PlayStripHeight + LabelStripHeight, ViewWidth, PlateBandHeight);
+
+    private int PlateBandHeight => _editPlateMoments && _vehicles.Count > 0 ? PlateRows().Rows * PlateRowHeight + 3 : 0;
+
+    /// <summary>
+    /// Each vehicle in a playing part with its bar (its moments, or a second either side of its time
+    /// when not marked), the part it must stay in, and its row: plates at the same time get rows of their own.
+    /// </summary>
+    private (List<(VehicleMark Vehicle, double Appear, double Disappear, bool Marked, PlayingPart Part, int Row)> Plates, int Rows) PlateRows()
+    {
+        var plates = new List<(VehicleMark, double, double, bool, PlayingPart, int)>();
+        var rowEnds = new List<double>();
+        var parts = VehicleLabels.PlayingParts(_skips, _duration);
+        var spans = new List<(VehicleMark V, double A, double D, PlayingPart Part)>();
+        foreach (var v in _vehicles)
+        {
+            var part = parts.FirstOrDefault(p => p.Contains(v.Time, _duration));
+            if (part is null)
+                continue;
+            bool held = _drag == DragMode.PlateEdge && ReferenceEquals(v, _plateDrag);
+            spans.Add((v,
+                held ? _plateAppear : v.Appear ?? Math.Max(part.Start, v.Time - 1),
+                held ? _plateDisappear : v.Disappear ?? Math.Min(part.End, v.Time + 1),
+                part));
+        }
+
+        // In order of appearing, each in the first row free by then.
+        foreach (var (v, a, d, part) in spans.OrderBy(s => s.A).ThenBy(s => s.V.Time))
+        {
+            bool held = _drag == DragMode.PlateEdge && ReferenceEquals(v, _plateDrag);
+            int row = rowEnds.FindIndex(end => end < a);
+            if (row < 0)
+            {
+                row = rowEnds.Count < MaxPlateRows ? rowEnds.Count : MaxPlateRows - 1;
+                if (row == rowEnds.Count)
+                    rowEnds.Add(d);
+            }
+            rowEnds[row] = Math.Max(rowEnds[row], d);
+            plates.Add((v, a, d, held || v.HasSpan, part, row));
+        }
+
+        return (plates, Math.Max(1, rowEnds.Count));
+    }
+
+    /// <summary>The plate edge under the mouse: the vehicle and whether it is its appear edge; null when none.</summary>
+    private (VehicleMark Vehicle, bool Appear, double A, double D, PlayingPart Part)? PlateEdgeAt(Point at)
+    {
+        if (!_editPlateMoments || !EditSkips || !PlateBandArea.Contains(at))
+            return null;
+
+        int row = (at.Y - PlateBandArea.Top - 1) / PlateRowHeight;
+        (VehicleMark Vehicle, bool Appear, double A, double D, PlayingPart Part)? best = null;
+        int bestDistance = EdgeGrab + 1;
+        foreach (var p in PlateRows().Plates.Where(p => p.Row == row))
+        {
+            int da = Math.Abs(TimeToX(p.Appear) - at.X), dd = Math.Abs(TimeToX(p.Disappear) - at.X);
+            if (da < bestDistance) { best = (p.Vehicle, true, p.Appear, p.Disappear, p.Part); bestDistance = da; }
+            if (dd < bestDistance) { best = (p.Vehicle, false, p.Appear, p.Disappear, p.Part); bestDistance = dd; }
+        }
+        return best;
+    }
 
     private Rectangle PlayStripArea =>
         new(0, RulerHeight + BarArea.Height, ViewWidth, PlayStripHeight);
@@ -409,6 +508,7 @@ public sealed class Timeline : Control
             DrawPlates(g);
             DrawPlayStrip(g);
             DrawLabels(g);
+            DrawPlateBand(g);
             DrawRuler(g);
             DrawStatus(g);
 
@@ -614,6 +714,64 @@ public sealed class Timeline : Control
                 g.FillRectangle(vehicle.Direction == VehicleDirection.Coming ? coming : going, dx, inner.Top + (inner.Height - dot) / 2, dot, dot);
                 dx += dot + 2;
             }
+        }
+    }
+
+    /// <summary>
+    /// The plate band: a bar per labelled plate from when it appears to when it disappears (green
+    /// coming, orange going; dashed when not marked yet), white edges to drag, a tick at the
+    /// vehicle's time and the plate where it fits.
+    /// </summary>
+    private void DrawPlateBand(Graphics g)
+    {
+        if (PlateBandHeight == 0)
+            return;
+
+        var band = PlateBandArea;
+        using (var back = new SolidBrush(Color.FromArgb(20, 20, 23)))
+            g.FillRectangle(back, 0, band.Top, ViewWidth, band.Height);
+        using var small = new Font(Font.FontFamily, 6.5f);
+        using var edge = new SolidBrush(Color.FromArgb(235, 235, 235));
+        using var activeEdge = new SolidBrush(Color.Gold);
+        var hover = _hoverX >= 0 && _drag == DragMode.None && _lastMouse is Point m ? PlateEdgeAt(m) : null;
+
+        foreach (var p in PlateRows().Plates)
+        {
+            int x1 = TimeToX(p.Appear), x2 = Math.Max(TimeToX(p.Disappear), x1 + 1);
+            if (x2 < 0 || x1 > ViewWidth)
+                continue;
+
+            var rect = new Rectangle(x1, band.Top + 1 + p.Row * PlateRowHeight + 1, x2 - x1, PlateRowHeight - 2);
+            var color = p.Vehicle.Direction == VehicleDirection.Coming ? Color.FromArgb(46, 160, 67) : Color.FromArgb(230, 126, 20);
+            if (p.Marked)
+            {
+                using var fill = new SolidBrush(Color.FromArgb(170, color));
+                g.FillRectangle(fill, rect);
+            }
+            else
+            {
+                using var dashed = new Pen(Color.FromArgb(170, color)) { DashStyle = DashStyle.Dash };
+                g.DrawRectangle(dashed, rect.X, rect.Y, Math.Max(1, rect.Width - 1), rect.Height - 1);
+            }
+
+            int xt = TimeToX(p.Vehicle.Time);
+            using (var tick = new Pen(Color.FromArgb(200, 255, 255, 255)))
+                g.DrawLine(tick, xt, rect.Top, xt, rect.Bottom - 1);
+
+            if (EditSkips)
+            {
+                bool heldHere = _drag == DragMode.PlateEdge && ReferenceEquals(p.Vehicle, _plateDrag);
+                bool aActive = (heldHere && _plateDragAppear) || (hover is { } h && ReferenceEquals(h.Vehicle, p.Vehicle) && h.Appear);
+                bool dActive = (heldHere && !_plateDragAppear) || (hover is { } h2 && ReferenceEquals(h2.Vehicle, p.Vehicle) && !h2.Appear);
+                g.FillRectangle(aActive ? activeEdge : edge, x1 - 1, rect.Top, 3, rect.Height);
+                g.FillRectangle(dActive ? activeEdge : edge, x2 - 1, rect.Top, 3, rect.Height);
+            }
+
+            string text = p.Vehicle.Plate.Length > 0 ? p.Vehicle.Plate : Loc.T(p.Vehicle.DirectionText);
+            var size = TextRenderer.MeasureText(text, small);
+            if (size.Width + 8 < rect.Width)
+                TextRenderer.DrawText(g, text, small, new Rectangle(rect.Left + 4, rect.Top - 1, rect.Width - 6, rect.Height + 2), Color.White,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -935,7 +1093,20 @@ public sealed class Timeline : Control
         if (e.Button != MouseButtons.Left || _duration <= 0 || !Enabled || e.Y >= ClientSize.Height - _scroll.Height)
             return;
 
-        var (range, isStart) = EditSkips ? EdgeAt(e.X) : (-1, false);
+        if (PlateEdgeAt(e.Location) is { } plate)
+        {
+            _drag = DragMode.PlateEdge;
+            _plateDrag = plate.Vehicle;
+            _plateDragAppear = plate.Appear;
+            (_plateAppear, _plateDisappear) = (plate.A, plate.D);
+            (_plateMin, _plateMax) = (plate.Part.Start, plate.Part.End);
+            Capture = true;
+            OnMouseMove(e);
+            return;
+        }
+
+        // Gap edges are grabbed above the plate band (there the plates' edges are).
+        var (range, isStart) = EditSkips && !PlateBandArea.Contains(e.Location) ? EdgeAt(e.X) : (-1, false);
 
         if (range >= 0)
         {
@@ -972,11 +1143,20 @@ public sealed class Timeline : Control
 
         int x = Clamp(e.X, 0, ViewWidth);
         double seconds = XToTime(x);
+        _lastMouse = e.Location;
 
         switch (_drag)
         {
             case DragMode.Edge:
                 seconds = MoveEdge(seconds);
+                break;
+
+            case DragMode.PlateEdge:
+                seconds = Math.Round(Clamp(seconds, _plateMin, _plateMax), 3);
+                if (_plateDragAppear)
+                    seconds = _plateAppear = Math.Min(seconds, _plateDisappear);
+                else
+                    seconds = _plateDisappear = Math.Max(seconds, _plateAppear);
                 break;
 
             case DragMode.Create:
@@ -987,7 +1167,8 @@ public sealed class Timeline : Control
             default:
                 bool overBar = e.Y < ClientSize.Height - _scroll.Height;
                 _hoverX = overBar ? e.X : -1;
-                Cursor = overBar && EditSkips && EdgeAt(e.X).Range >= 0 ? Cursors.SizeWE : Cursors.Default;
+                Cursor = overBar && EditSkips && (PlateBandArea.Contains(e.Location) ? PlateEdgeAt(e.Location) is not null : EdgeAt(e.X).Range >= 0)
+                    ? Cursors.SizeWE : Cursors.Default;
                 if (!overBar)
                 {
                     HidePreview();
@@ -998,7 +1179,7 @@ public sealed class Timeline : Control
         }
 
         // While editing an edge the preview shows the exact frame at that edge.
-        ShowPreview(_drag == DragMode.Edge ? TimeToX(seconds) : x, seconds);
+        ShowPreview(_drag is DragMode.Edge or DragMode.PlateEdge ? TimeToX(seconds) : x, seconds);
         Invalidate();
     }
 
@@ -1033,6 +1214,10 @@ public sealed class Timeline : Control
             return;
         }
 
+        // A plate's edge goes where it is let go (also without a move reported before).
+        if (_drag == DragMode.PlateEdge)
+            OnMouseMove(e);
+
         var drag = _drag;
         _drag = DragMode.None;
         Capture = false;
@@ -1049,6 +1234,17 @@ public sealed class Timeline : Control
             case DragMode.Edge:
                 ReplaceSkips(_skips.ToList());
                 break;
+
+            case DragMode.PlateEdge when _plateDrag is { } vehicle:
+            {
+                // Shown at once where it was let go; the owner saves it and sends the labels back.
+                int index = _vehicles.FindIndex(v => ReferenceEquals(v, vehicle));
+                if (index >= 0)
+                    _vehicles[index] = vehicle with { Appear = _plateAppear, Disappear = _plateDisappear };
+                _plateDrag = null;
+                PlateMomentsChanged?.Invoke(this, new PlateMomentsChangedEventArgs(vehicle, _plateAppear, _plateDisappear));
+                break;
+            }
 
             case DragMode.Create:
                 if (Math.Abs(_dragSeconds - _createAnchor) >= MockRtsp.SkipRanges.MinLength)

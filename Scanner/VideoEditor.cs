@@ -34,6 +34,8 @@ public sealed partial class VideoEditor : UserControl
 
         // Parts with no vehicles are shown as the RTSP app streams them by default: skipped.
         _timeline.EmptyPartsSkipped = true;
+        _timeline.EditPlateMoments = true;
+        _timeline.PlateMomentsChanged += OnTimelinePlateMoments;
         _timeline.IsJoinedAt = seconds => _video is { } video
                                           && _parts.FirstOrDefault(p => p.Contains(seconds, video.Duration)) is { } part
                                           && video.JoinsIn(part).Count > 0;
@@ -939,6 +941,27 @@ public sealed partial class VideoEditor : UserControl
         row.Cells[4].Value = PlateMarks.FormatTimePrecise(e.Disappear);
         _table.CurrentCell = row.Cells[_table.CurrentCell?.ColumnIndex ?? 0];
         CommitCurrent(quiet: true);
+    }
+
+    /// <summary>
+    /// A plate's edge dragged on the timeline: saved; the table and the player's lanes follow (the
+    /// table's own edits are saved first).
+    /// </summary>
+    private void OnTimelinePlateMoments(object? sender, PlateMomentsChangedEventArgs e)
+    {
+        if (_video is not { CanEdit: true } video)
+            return;
+        if (!CommitCurrent(quiet: false))
+        {
+            RefreshParts();                         // the band goes back to what is saved
+            return;
+        }
+
+        if (!video.SetVehicleMoments(e.Vehicle, e.Appear, e.Disappear))
+            Status(Loc.T("That vehicle is not in the labels any more."));
+        else
+            Status(Loc.T("{0}: appears {1}, disappears {2}.", e.Vehicle.Plate.Length > 0 ? e.Vehicle.Plate : Loc.T(e.Vehicle.DirectionText),
+                PlateMarks.FormatTimePrecise(e.Appear), PlateMarks.FormatTimePrecise(e.Disappear)));
     }
 
     private void OnAppearHereClick(object? sender, EventArgs e) => MarkHere(appear: true);
